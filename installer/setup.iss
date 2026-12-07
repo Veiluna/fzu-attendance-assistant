@@ -1,5 +1,5 @@
-﻿#ifndef AppVersion
-  #define AppVersion "1.0.22"
+#ifndef AppVersion
+  #define AppVersion "1.1.1"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\dist\portable"
@@ -15,10 +15,10 @@ AppId={#AppIdValue}
 AppName=晚点名助手
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
-AppPublisher=shuiyilianmian17
-AppPublisherURL=https://github.com/shuiyilianmian17/fzu-attendance-assistant
-AppSupportURL=https://github.com/shuiyilianmian17/fzu-attendance-assistant/issues
-AppUpdatesURL=https://github.com/shuiyilianmian17/fzu-attendance-assistant/releases
+AppPublisher=Veiluna
+AppPublisherURL=https://github.com/Veiluna/fzu-attendance-assistant
+AppSupportURL=https://github.com/Veiluna/fzu-attendance-assistant/issues
+AppUpdatesURL=https://github.com/Veiluna/fzu-attendance-assistant/releases
 DefaultDirName={localappdata}\Programs\FzuAttendanceAssistant
 DefaultGroupName=晚点名助手
 PrivilegesRequired=lowest
@@ -48,13 +48,13 @@ SetupWindowTitle=晚点名助手安装程序
 WizardReady=准备安装
 WizardInstalling=正在安装
 WizardFinished=安装完成
-ReadyLabel1=点击“立即安装”即可完成安装，并创建桌面快捷方式。安装完成后，请打开助手配置雷电和签到时间。
-ReadyLabel2a=平时仅助手在托盘等待，到了签到时间才启动或连接模拟器。
+ReadyLabel1=点击“立即安装”即可完成安装，并创建桌面快捷方式。安装完成后，请打开助手添加账号并设置签到时间。
+ReadyLabel2a=助手在托盘等待，按每个账号的时间依次执行，并记录近四年的签到历史。
 ButtonInstall=立即安装(&I)
 ButtonCancel=取消(&C)
 ButtonFinish=完成(&F)
 FinishedHeadingLabel=安装完成
-FinishedLabel=晚点名助手已安装。首次使用需在雷电中登录智汇福大，并在助手中启用自动签到。
+FinishedLabel=晚点名助手已安装。首次使用请添加智汇福大账号，检查连接后按需启用自动签到。
 InstallingLabel=正在安装晚点名助手，请稍候…
 SetupAppRunningError=请先从托盘退出晚点名助手，然后重试安装。
 UninstallAppRunningError=请先从托盘退出晚点名助手，然后重试卸载。
@@ -62,8 +62,20 @@ UninstallAppRunningError=请先从托盘退出晚点名助手，然后重试卸�
 Name: desktopicon; Description: "创建桌面快捷方式"; Flags: checkedonce
 Name: startup; Description: "登录 Windows 后自动运行助手"; Flags: checkedonce
 [Files]
-Source: "{#PayloadDir}\api\*"; DestDir: "{app}\api"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#PayloadDir}\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\api\lib\api.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\auth-chain.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\encrypt.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\geo.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\notify.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\sso.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\store.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\lib\util.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\bridge.js"; DestDir: "{app}\api"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\bridge-state.js"; DestDir: "{app}\api"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\index.js"; DestDir: "{app}\api"; Flags: ignoreversion
+Source: "{#PayloadDir}\api\UPSTREAM.txt"; DestDir: "{app}\api"; Flags: ignoreversion
+Source: "{#PayloadDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion
+Source: "{#PayloadDir}\runtime\LICENSE"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "{#PayloadDir}\晚点名助手.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\assets\app.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "{#PayloadDir}\assets\app.png"; DestDir: "{app}\assets"; Flags: ignoreversion

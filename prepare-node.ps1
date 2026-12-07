@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $nodeVersion='v24.14.1'
 $runtimeDirectory=Join-Path $PSScriptRoot 'runtime'
 $archivePath=Join-Path ([IO.Path]::GetTempPath()) ('fzu-node-'+[guid]::NewGuid().ToString('N')+'.zip')

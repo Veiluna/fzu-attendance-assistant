@@ -1,6 +1,6 @@
 ﻿using System.Reflection;
 [assembly: AssemblyTitle("晚点名助手")]
-[assembly: AssemblyDescription("智汇福大晚点名桌面辅助程序")]
+[assembly: AssemblyDescription("智汇福大多账号晚点名助手")]
 [assembly: AssemblyProduct("FzuAttendanceAssistant")]
-[assembly: AssemblyVersion("1.0.22.0")]
-[assembly: AssemblyFileVersion("1.0.22.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]

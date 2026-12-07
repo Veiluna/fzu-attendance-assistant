@@ -1,0 +1,362 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace FzuAttendance {
+public class Account {
+ public const string DefaultPosition="119.195,26.0602";
+ public string Id=Guid.NewGuid().ToString("N");
+ public string Label="", ApiAccount="", ApiSecret="", Time="21:05", FixedPosition=DefaultPosition;
+ public bool Enabled;
+}
+public class Config {
+ public List<Account> Accounts=new List<Account>();
+ public string UpdateSource="Veiluna/fzu-attendance-assistant";
+ public string SelectedId="", SkippedUpdateVersion="", UnattributedLegacySuccessDate="";
+ public int WindowWidth,WindowHeight;
+ public bool WindowMaximized;
+}
+public class AccountRemovalException : IOException {
+ public bool AccountRemoved { get; private set; }
+ internal AccountRemovalException(bool removed,Exception cause) : base(removed?"账号已移除，不会再执行签到；残留数据清理未完成（"+cause.GetType().Name+"），请查看运行日志。":"账号未移除，保存失败（"+cause.GetType().Name+"），请查看运行日志。",cause) { AccountRemoved=removed; }
+}
+internal static class Store {
+ public static readonly string Dir=AppDomain.CurrentDomain.BaseDirectory;
+ public static JavaScriptSerializer Json { get { return new JavaScriptSerializer(); } }
+ static readonly Mutex Gate=new Mutex(false,@"Local\FzuAttendanceAssistant.AccountStore.v2");
+ static string testRoot;
+ static DateTime logDay=DateTime.MinValue, historyDay=DateTime.MinValue, historyRetryAt=DateTime.MinValue, cleanupRetryAt=DateTime.MinValue;
+ internal static Func<DateTime> Clock=null;
+ public static string DataDir { get {
+  string path=testRoot??(File.Exists(Path.Combine(Dir,"installed.flag"))?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FzuAttendanceAssistant"):Dir);
+  Directory.CreateDirectory(path); return path;
+ } }
+ internal static void SetTestRoot(string root) { testRoot=root==null?null:Path.GetFullPath(root); logDay=historyDay=historyRetryAt=cleanupRetryAt=DateTime.MinValue; }
+ public static string FilePath(string name) { return Path.Combine(DataDir,name); }
+ public static DateTime Now() { return Clock==null?DateTime.UtcNow.AddHours(8):Clock(); }
+ static void Enter() { try { if(!Gate.WaitOne(10000)) throw new IOException("存储正忙，请稍后重试。"); } catch(AbandonedMutexException) {} }
+ static string Day(DateTime date) { return date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture); }
+ static bool TryDay(string text,out DateTime date) { return DateTime.TryParseExact(text,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out date); }
+ static bool ValidId(string value) { Guid id; return value!=null && value.Length==32 && Guid.TryParseExact(value,"N",out id) && id!=Guid.Empty; }
+ static bool ValidStatus(string status) { return status=="success" || status=="pending" || status=="failed"; }
+ static void Validate(Config config) {
+  if(config==null || config.Accounts==null) throw new InvalidDataException("配置的账号列表无效。");
+  if(String.IsNullOrWhiteSpace(config.UpdateSource)) config.UpdateSource="Veiluna/fzu-attendance-assistant";
+  var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  foreach(var account in config.Accounts) {
+   if(account==null || !ValidId(account.Id) || !ids.Add(account.Id)) throw new InvalidDataException("配置的账号 ID 无效或重复。");
+   if(account.Label==null) account.Label="";
+   if(account.ApiAccount==null) account.ApiAccount="";
+   if(account.ApiSecret==null) account.ApiSecret="";
+   if(String.IsNullOrWhiteSpace(account.Time)) account.Time="21:05";
+   if(String.IsNullOrWhiteSpace(account.FixedPosition)) account.FixedPosition=Account.DefaultPosition;
+  }
+  if(String.IsNullOrEmpty(config.SelectedId) || !ids.Contains(config.SelectedId)) config.SelectedId=config.Accounts.Count==0?"":config.Accounts[0].Id;
+ }
+ static Dictionary<string,object> Object(string text) {
+  var value=Json.DeserializeObject(text) as Dictionary<string,object>;
+  if(value==null) throw new InvalidDataException("存储文件必须是 JSON 对象。");
+  return value;
+ }
+ static string Text(Dictionary<string,object> data,string key,string fallback) { object value; return data.TryGetValue(key,out value) && value is string?(string)value:fallback; }
+ static bool Flag(Dictionary<string,object> data,string key) { object value; return data.TryGetValue(key,out value) && value is bool && (bool)value; }
+ sealed class SettingsRead { internal Config Config; internal bool Legacy; }
+ static SettingsRead ParseSettings(string text) {
+  var data=Object(text); var result=new SettingsRead(); object values;
+  if(data.TryGetValue("Accounts",out values)) {
+   // Check IDs before deserialization: field initializers must never invent an ID
+   // for a corrupt saved account, separating it from its existing history.
+   var array=values as object[];
+   if(array==null) throw new InvalidDataException("配置的账号列表无效。");
+   foreach(var item in array) { var raw=item as Dictionary<string,object>; if(raw==null || !ValidId(Text(raw,"Id",null))) throw new InvalidDataException("账号缺少有效 ID。"); }
+   result.Config=Json.Deserialize<Config>(text); Validate(result.Config); return result;
+  }
+  bool recognized=false;
+  foreach(string key in new[] { "Backend","ApiAccount","ApiSecret","SuccessDate","Time","FixedPosition","SkippedUpdateVersion","WindowWidth","WindowHeight","WindowMaximized" }) if(data.ContainsKey(key)) recognized=true;
+  if(!recognized) throw new InvalidDataException("无法识别配置结构。");
+  result.Legacy=true; var config=new Config();
+  // The old global date survives account/backend changes. It proves no ownership.
+  config.UnattributedLegacySuccessDate=Text(data,"SuccessDate","");
+  var legacy=Json.Deserialize<LegacyConfig>(text);
+  config.UpdateSource=Text(data,"UpdateSource",config.UpdateSource);
+  config.SkippedUpdateVersion=legacy.SkippedUpdateVersion??""; config.WindowWidth=legacy.WindowWidth; config.WindowHeight=legacy.WindowHeight; config.WindowMaximized=legacy.WindowMaximized;
+  string username=Text(data,"ApiAccount","");
+  if(!String.IsNullOrWhiteSpace(username)) {
+   var account=new Account { ApiAccount=username, ApiSecret=Text(data,"ApiSecret",""), Time=Text(data,"Time","21:05"), FixedPosition=Text(data,"FixedPosition",Account.DefaultPosition) };
+   bool attributable=Text(data,"Backend","")=="api" && !String.IsNullOrEmpty(account.ApiSecret);
+   account.Enabled=attributable && Flag(data,"Enabled"); config.Accounts.Add(account); config.SelectedId=account.Id;
+  }
+  Validate(config); result.Config=config; return result;
+ }
+ // Only fields shared with the old format are read; emulator state never enables API scheduling.
+ public class LegacyConfig { public string SkippedUpdateVersion=""; public int WindowWidth=0,WindowHeight=0; public bool WindowMaximized=false; }
+ static T ReadRecoverable<T>(string path,Func<string,T> parse,out bool found) {
+  found=File.Exists(path) || File.Exists(path+".bak") || File.Exists(path+".tmp");
+  if(!found) return default(T);
+  Exception first=null; T value=default(T); bool valid=false;
+  if(File.Exists(path)) { try { value=parse(File.ReadAllText(path,Encoding.UTF8)); valid=true; } catch(Exception error) { first=error; } }
+  if(valid) return value;
+  foreach(string candidate in new[] { path+".bak",path+".tmp" }) {
+   if(!File.Exists(candidate)) continue;
+   try { string text=File.ReadAllText(candidate,Encoding.UTF8); value=parse(text); Restore(path,text); Diagnostic("已从存储备份恢复",null); return value; }
+   catch(Exception error) { if(first==null) first=error; }
+  }
+  Diagnostic("存储读取失败，已阻止覆盖",first);
+  throw new InvalidDataException("存储文件无法读取，原文件已保留；请恢复备份或查看运行日志。",first);
+ }
+ static void Restore(string path,string text) {
+  if(File.Exists(path)) File.Move(path,path+".corrupt-"+Guid.NewGuid().ToString("N").Substring(0,8));
+  // Use a separate temporary file so an interrupted save remains available for diagnosis.
+  string temporary=path+".recover-"+Guid.NewGuid().ToString("N");
+  try { WriteFlushed(temporary,text); File.Move(temporary,path); } finally { if(File.Exists(temporary)) File.Delete(temporary); }
+ }
+ static void WriteFlushed(string path,string text) {
+  using(var stream=new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.None)) {
+   byte[] bytes=new UTF8Encoding(false).GetBytes(text); stream.Write(bytes,0,bytes.Length); stream.Flush(true);
+  }
+ }
+ static void AtomicWrite(string path,string text,bool backup) {
+  Directory.CreateDirectory(Path.GetDirectoryName(path)); string temporary=path+".tmp";
+  // A complete previous candidate is kept by the reader until the owning file is valid.
+  WriteFlushed(temporary,text);
+  if(File.Exists(path)) File.Replace(temporary,path,backup?path+".bak":null); else File.Move(temporary,path);
+ }
+ public static Config Read() {
+  Enter(); try {
+   bool found; var stored=ReadRecoverable(FilePath("settings.json"),ParseSettings,out found);
+   if(!found) { var empty=new Config(); RetryCleanup(empty,false); return empty; }
+   if(stored.Legacy) {
+    AtomicWrite(FilePath("settings.json"),Json.Serialize(stored.Config),true);
+   }
+   RetryCleanup(stored.Config,false); return stored.Config;
+  } finally { Gate.ReleaseMutex(); }
+ }
+ public static void Save(Config config) {
+  Enter(); try { SaveCore(config); } finally { Gate.ReleaseMutex(); }
+ }
+ static void SaveCore(Config config) {
+  Validate(config); string path=FilePath("settings.json"); bool found;
+  // Save must independently verify the current file, even if a caller ignored Read's error.
+  ReadRecoverable(path,ParseSettings,out found);
+  AtomicWrite(path,Json.Serialize(config),true);
+ }
+ static string HistoryPath(Account account) {
+  if(account==null || !ValidId(account.Id)) throw new InvalidDataException("账号 ID 无效。");
+  return Path.Combine(DataDir,"history",account.Id.ToLowerInvariant()+".json");
+ }
+ static Dictionary<string,string> ParseHistory(string text) {
+  var raw=Object(text); var history=new Dictionary<string,string>(StringComparer.Ordinal);
+  foreach(var entry in raw) { DateTime day; string status=entry.Value as string; if(!TryDay(entry.Key,out day) || !ValidStatus(status)) throw new InvalidDataException("历史日期或状态无效。"); history.Add(entry.Key,status); }
+  return history;
+ }
+ static bool PruneHistory(Dictionary<string,string> history,DateTime now) {
+  DateTime cutoff=now.Date.AddYears(-4); var expired=new List<string>();
+  foreach(string key in history.Keys) { DateTime day; if(TryDay(key,out day) && day<cutoff) expired.Add(key); }
+  foreach(string key in expired) history.Remove(key); return expired.Count>0;
+ }
+ static Dictionary<string,string> HistoryCore(string path) {
+  bool found; var history=ReadRecoverable(path,ParseHistory,out found)??new Dictionary<string,string>(StringComparer.Ordinal);
+  if(PruneHistory(history,Now())) SaveHistory(path,history,true);
+  return history;
+ }
+ static void SaveHistory(string path,Dictionary<string,string> history,bool pruned) {
+  string text=Json.Serialize(history); AtomicWrite(path,text,true);
+  // Retention applies to the recoverable backup as well as the current history.
+  if(pruned && File.Exists(path+".bak")) AtomicWrite(path+".bak",text,false);
+ }
+ public static Dictionary<string,string> History(Account account) {
+  Enter(); try { return HistoryCore(HistoryPath(account)); } finally { Gate.ReleaseMutex(); }
+ }
+ public static void Record(Account account,DateTime date,string status) {
+  if(!ValidStatus(status)) throw new ArgumentException("历史状态必须为 success、pending 或 failed。","status");
+  Enter(); try { RecordCore(account,date,status); } finally { Gate.ReleaseMutex(); }
+ }
+ static void RecordCore(Account account,DateTime date,string status) {
+  string path=HistoryPath(account); var history=HistoryCore(path); string key=Day(date),old;
+  if(date.Date<Now().Date.AddYears(-4)) return;
+  if(history.TryGetValue(key,out old) && (old=="success" || old==status)) return;
+  history[key]=status; SaveHistory(path,history,false);
+ }
+ public static string SessionDir(Account account) {
+  if(account==null || String.IsNullOrWhiteSpace(account.ApiAccount)) throw new InvalidDataException("账号身份尚未设置。");
+  string identity=account.ApiAccount.Trim().ToLowerInvariant(); byte[] hash;
+  using(var sha=SHA256.Create()) hash=sha.ComputeHash(Encoding.UTF8.GetBytes(identity));
+  return Path.Combine(DataDir,"api-data",BitConverter.ToString(hash).Replace("-","").ToLowerInvariant());
+ }
+ // Cleanup contains hashes and random IDs only; credentials never enter its journal.
+ public class CleanupTask { public string Id="", SessionHash="", LegacyOwnerHash=""; }
+ public class CleanupDocument { public List<CleanupTask> Tasks=new List<CleanupTask>(); }
+ static string Hash(string value) { using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","").ToLowerInvariant(); }
+ static bool ValidHash(string value) { if(value==null || value.Length!=64) return false; foreach(char c in value) if(!((c>='0' && c<='9') || (c>='a' && c<='f'))) return false; return true; }
+ static CleanupDocument ParseCleanup(string text) {
+  var raw=Object(text); object tasks;
+  if(!raw.TryGetValue("Tasks",out tasks) || !(tasks is object[])) throw new InvalidDataException("清理待办无效。");
+  var result=Json.Deserialize<CleanupDocument>(text);
+  foreach(var task in result.Tasks) if(task==null || !ValidId(task.Id) || (task.SessionHash!="" && !ValidHash(task.SessionHash)) || (task.LegacyOwnerHash!="" && !ValidHash(task.LegacyOwnerHash))) throw new InvalidDataException("清理目标无效。");
+  return result;
+ }
+ static CleanupDocument ReadCleanup() { bool found; return ReadRecoverable(FilePath("cleanup.json"),ParseCleanup,out found)??new CleanupDocument(); }
+ static void SaveCleanup(CleanupDocument document) { AtomicWrite(FilePath("cleanup.json"),Json.Serialize(document),false); }
+ public static void RemoveAccount(Config config,Account account) {
+  Enter(); bool removed=false;
+  try {
+   Validate(config); if(account==null || !config.Accounts.Contains(account)) throw new InvalidDataException("账号不在当前列表中。");
+   var next=Json.Deserialize<Config>(Json.Serialize(config)); next.Accounts.RemoveAll(delegate(Account item) { return item.Id==account.Id; }); Validate(next);
+   string settings=FilePath("settings.json"),serialized=Json.Serialize(next); bool found;
+   ReadRecoverable(settings,ParseSettings,out found);
+   var pending=ReadCleanup();
+   if(!pending.Tasks.Exists(delegate(CleanupTask item) { return item.Id==account.Id; })) pending.Tasks.Add(new CleanupTask { Id=account.Id, SessionHash=String.IsNullOrWhiteSpace(account.ApiAccount)?"":Hash(account.ApiAccount.Trim().ToLowerInvariant()), LegacyOwnerHash=String.IsNullOrWhiteSpace(account.ApiAccount)?"":Hash(account.ApiAccount) });
+   // Journal before the commit; replay checks the authoritative config first.
+   SaveCleanup(pending);
+   AtomicWrite(settings+".bak",serialized,false);
+   AtomicWrite(settings,serialized,false); removed=true; config.Accounts=next.Accounts; config.SelectedId=next.SelectedId;
+   RetryCleanup(next,true);
+  } catch(Exception error) { Diagnostic(removed?"账号已移除但清理失败":"账号移除保存失败",error); throw new AccountRemovalException(removed,error); }
+  finally { Gate.ReleaseMutex(); }
+ }
+ static void RetryCleanup(Config config,bool reportFailure) {
+  if(!reportFailure && Now()<cleanupRetryAt) return;
+  Exception first=null;
+  try {
+   var pending=ReadCleanup(); var remaining=new List<CleanupTask>();
+   foreach(var task in pending.Tasks) {
+    // A failed pre-commit removal is never allowed to erase an active account.
+    if(config.Accounts.Exists(delegate(Account item) { return String.Equals(item.Id,task.Id,StringComparison.OrdinalIgnoreCase); })) { remaining.Add(task); continue; }
+    Exception failure=CleanRemoved(task,config); if(failure!=null) { remaining.Add(task); if(first==null) first=failure; }
+   }
+   if(remaining.Count!=pending.Tasks.Count) { pending.Tasks=remaining; SaveCleanup(pending); }
+  } catch(Exception error) { first=error; }
+  cleanupRetryAt=Now().AddMinutes(1);
+  if(first!=null) { if(reportFailure) throw first; Diagnostic("待办清理未完成，将自动重试",first); }
+ }
+ static void TryCleanup(Action action,ref Exception first) { try { action(); } catch(Exception error) { if(first==null) first=error; } }
+ static bool HexToken(string value,string prefix,int length) {
+  if(!value.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) || value.Length!=prefix.Length+length) return false;
+  for(int i=prefix.Length;i<value.Length;i++) { char c=Char.ToLowerInvariant(value[i]); if(!((c>='0' && c<='9') || (c>='a' && c<='f'))) return false; }
+  return true;
+ }
+ static bool GeneratedStorageName(string name,string basename,bool includePrimary) {
+  if(!name.StartsWith(basename,StringComparison.OrdinalIgnoreCase)) return false;
+  string suffix=name.Substring(basename.Length); bool temporary=false;
+  // AtomicWrite appends .tmp, including while pruning a leftover copy.
+  while(suffix.EndsWith(".tmp",StringComparison.OrdinalIgnoreCase)) { temporary=true; suffix=suffix.Substring(0,suffix.Length-4); }
+  if(suffix.Length==0) return includePrimary || temporary;
+  return suffix.Equals(".bak",StringComparison.OrdinalIgnoreCase) || HexToken(suffix,".corrupt-",8) || HexToken(suffix,".recover-",32);
+ }
+ static bool AnonymousRecoveryName(string name) {
+  while(name.EndsWith(".tmp",StringComparison.OrdinalIgnoreCase)) name=name.Substring(0,name.Length-4);
+  return HexToken(name,".recover-",32);
+ }
+ static bool RemovedSettingsRecovery(string path,CleanupTask task) {
+  string text=File.ReadAllText(path,Encoding.UTF8);
+  try {
+   var raw=Object(text); var settings=ParseSettings(text);
+   if(!settings.Legacy) return settings.Config.Accounts.Exists(delegate(Account item) { return String.Equals(item.Id,task.Id,StringComparison.OrdinalIgnoreCase); });
+   string owner=Text(raw,"ApiAccount",null); return !String.IsNullOrEmpty(owner) && Hash(owner)==task.LegacyOwnerHash;
+  } catch(ArgumentException) { return false; } catch(InvalidDataException) { return false; } catch(InvalidOperationException) { return false; }
+ }
+ static Exception CleanRemoved(CleanupTask task,Config config) {
+  Exception first=null; string settings=FilePath("settings.json");
+  // Scrub every known settings recovery candidate, even after another item fails.
+  TryCleanup(delegate { AtomicWrite(settings+".bak",Json.Serialize(config),false); },ref first);
+  foreach(string candidate in Directory.GetFiles(DataDir,"settings.json*")) {
+   if(String.Equals(candidate,settings,StringComparison.OrdinalIgnoreCase) || String.Equals(candidate,settings+".bak",StringComparison.OrdinalIgnoreCase) || !GeneratedStorageName(Path.GetFileName(candidate),"settings.json",false)) continue;
+   string path=candidate; TryCleanup(delegate { File.Delete(path); },ref first);
+  }
+  // Old Restore used <owning directory>/.recover-<GUID N> without an owner
+  // prefix. Only a readable settings document that proves
+  // this removed account's ownership may be deleted; unknown/foreign stays.
+  foreach(string candidate in Directory.GetFiles(DataDir,".recover-*")) {
+   if(!AnonymousRecoveryName(Path.GetFileName(candidate))) continue;
+   string path=candidate; TryCleanup(delegate { if(RemovedSettingsRecovery(path,task)) File.Delete(path); },ref first);
+  }
+  string history=Path.Combine(DataDir,"history",task.Id.ToLowerInvariant()+".json");
+  if(Directory.Exists(Path.GetDirectoryName(history))) foreach(string candidate in Directory.GetFiles(Path.GetDirectoryName(history),Path.GetFileName(history)+"*")) { if(!GeneratedStorageName(Path.GetFileName(candidate),Path.GetFileName(history),true)) continue; string path=candidate; TryCleanup(delegate { File.Delete(path); },ref first); }
+  bool shared=task.SessionHash!="" && config.Accounts.Exists(delegate(Account item) { return !String.IsNullOrWhiteSpace(item.ApiAccount) && Hash(item.ApiAccount.Trim().ToLowerInvariant())==task.SessionHash; });
+  if(!shared && task.SessionHash!="") {
+   TryCleanup(delegate { DeleteSession(Path.Combine(DataDir,"api-data",task.SessionHash),task.SessionHash); },ref first);
+   TryCleanup(delegate { DeleteLegacySession(task); },ref first);
+  }
+  TryCleanup(delegate { DeleteSession(Path.Combine(DataDir,"api-data",task.Id),task.SessionHash); },ref first);
+  return first;
+ }
+ static void PreserveIntent(string session,string identityHash) {
+  string source=Path.Combine(session,"submission.json"); if(!File.Exists(source)) return;
+  if(!ValidHash(identityHash)) throw new InvalidDataException("旧提交账本身份未知，已保留。");
+  string content=File.ReadAllText(source,Encoding.UTF8);
+  string target=Path.Combine(DataDir,"api-intents",identityHash,"legacy-"+Hash(Path.GetFullPath(source)+"\n"+content).Substring(0,32)+".json");
+  // A 128-bit content/path key keeps Framework paths short and replay idempotent. Raw preservation
+  // is deliberate: an invalid intent must block a later submission.
+  if(!File.Exists(target) || File.ReadAllText(target,Encoding.UTF8)!=content) AtomicWrite(target,content,false);
+ }
+ static void DeleteLegacySession(CleanupTask task) {
+  string directory=Path.Combine(DataDir,"api-data"),path=Path.Combine(directory,".credential.json");
+  if(!File.Exists(path)) return;
+  var cached=Object(File.ReadAllText(path,Encoding.UTF8)); string owner=Text(cached,"account",null);
+  if(String.IsNullOrEmpty(owner)) throw new InvalidDataException("旧会话缓存归属无法确认，文件已保留。");
+  if(Hash(owner)==task.LegacyOwnerHash) { PreserveIntent(directory,task.SessionHash); string submission=Path.Combine(directory,"submission.json"); if(File.Exists(submission)) File.Delete(submission); File.Delete(path); }
+ }
+ static void DeleteSession(string path,string identityHash) {
+  string root=Path.GetFullPath(Path.Combine(DataDir,"api-data"))+Path.DirectorySeparatorChar,full=Path.GetFullPath(path);
+  if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("会话目录越界。");
+  if(Directory.Exists(full)) { PreserveIntent(full,identityHash); Directory.Delete(full,true); }
+ }
+ internal static void PruneLog(string path,DateTime now) {
+  if(!File.Exists(path)) return; DateTime first=now.Date.AddDays(-6),last=now.Date; var text=new StringBuilder();
+  using(var reader=new StreamReader(path,Encoding.UTF8)) { string line; while((line=reader.ReadLine())!=null) { DateTime day; if(line.Length>=11 && line[10]==' ' && TryDay(line.Substring(0,10),out day) && day>=first && day<=last) text.AppendLine(line); } }
+  AtomicWrite(path,text.ToString(),false);
+ }
+ static bool MaintainHistoryCopies(string directory,DateTime now) {
+  DateTime cutoff=now.Date.AddYears(-4); bool ok=true;
+  foreach(string path in Directory.GetFiles(directory,"*")) {
+   string name=Path.GetFileName(path); int separator=name.IndexOf('.');
+   bool named=separator>0 && ValidId(name.Substring(0,separator)) && GeneratedStorageName(name,name.Substring(0,separator)+".json",true);
+   bool anonymous=AnonymousRecoveryName(name);
+   if(!named && !anonymous) continue;
+   // Primary recovery is handled separately. Retention of copies must not depend
+   // on whether the primary itself happened to contain an expired entry.
+   if(named && name.EndsWith(".json",StringComparison.OrdinalIgnoreCase)) continue;
+   try {
+    try { var history=ParseHistory(File.ReadAllText(path,Encoding.UTF8)); if(PruneHistory(history,now)) AtomicWrite(path,Json.Serialize(history),false); }
+    catch(ArgumentException) { if(!anonymous && File.GetLastWriteTimeUtc(path).AddHours(8).Date<cutoff) File.Delete(path); }
+    catch(InvalidDataException) { if(!anonymous && File.GetLastWriteTimeUtc(path).AddHours(8).Date<cutoff) File.Delete(path); }
+   } catch(Exception error) { ok=false; Diagnostic("历史副本维护失败",error); }
+  }
+  return ok;
+ }
+ static bool MaintainCore(DateTime now) {
+  bool completed=false;
+  if(logDay!=now.Date) { PruneLog(FilePath("运行日志.txt"),now); logDay=now.Date; completed=true; }
+  if(historyDay!=now.Date && now>=historyRetryAt) {
+   string directory=Path.Combine(DataDir,"history"); bool ok=true;
+   if(Directory.Exists(directory)) {
+    var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach(string path in Directory.GetFiles(directory,"*.json*")) { string name=Path.GetFileName(path),id=name.Split('.')[0]; if(ValidId(id) && GeneratedStorageName(name,id+".json",true)) paths.Add(Path.Combine(directory,id+".json")); }
+    foreach(string path in paths) try { HistoryCore(path); } catch(Exception error) { ok=false; Diagnostic("历史维护失败",error); }
+    try { if(!MaintainHistoryCopies(directory,now)) ok=false; } catch(Exception error) { ok=false; Diagnostic("历史副本维护失败",error); }
+   }
+   if(ok) historyDay=now.Date; historyRetryAt=now.AddHours(1);
+  }
+  if(now>=cleanupRetryAt && (File.Exists(FilePath("cleanup.json")) || File.Exists(FilePath("cleanup.json.tmp")))) {
+   try { bool found; var stored=ReadRecoverable(FilePath("settings.json"),ParseSettings,out found); RetryCleanup(found?stored.Config:new Config(),false); }
+   catch(Exception error) { cleanupRetryAt=now.AddMinutes(1); Diagnostic("待办清理暂不可用",error); }
+  }
+  return completed;
+ }
+ public static bool MaintainLog() { Enter(); try { return MaintainCore(Now()); } catch(Exception error) { Diagnostic("日志维护失败",error); return false; } finally { Gate.ReleaseMutex(); } }
+ public static void Log(string message) {
+  Enter(); try { var now=Now(); MaintainCore(now); File.AppendAllText(FilePath("运行日志.txt"),now.ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+(message??"")+Environment.NewLine,Encoding.UTF8); }
+  catch(Exception error) { Diagnostic("运行日志写入失败",error); } finally { Gate.ReleaseMutex(); }
+ }
+ static void Diagnostic(string category,Exception error) {
+  // Never include exception messages, file contents, account identifiers, or secrets.
+  try { File.AppendAllText(FilePath("运行日志.txt"),Now().ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+category+(error==null?"":"（"+error.GetType().Name+"）")+Environment.NewLine,Encoding.UTF8); } catch {}
+ }
+ public static string SafeError(Exception error) { if(error is CryptographicException) return "密码无法解密，请在账号设置中重新保存密码。"; return error is TimeoutException?"接口响应超时，请在运行日志中查看连接状态。":"操作未完成（"+(error==null?"Unknown":error.GetType().Name)+"），请查看运行日志。"; }
+}
+}

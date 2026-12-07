@@ -8,7 +8,13 @@
 *.dll
 *.pdb
 *.zip
-settings.json
+settings.json*
+history/
+updates/
+.credential.json*
+submission.json*
+.request.lock
+/tests/store-fixture-*/
 settings.tmp
 native-owner.json
 runtime-lifetime.json
@@ -31,3 +37,4 @@ last-success.png
 
 runtime/
 api-data/
+api-intents/

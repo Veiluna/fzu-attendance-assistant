@@ -1,121 +1,195 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Markup;
-using System.Windows.Threading;
 
 namespace FzuAttendance {
-sealed class Dashboard {
- public UserControl Root; public Action SaveSchedule,SaveEnvironment,CheckConnection,AttemptNow,LoginHelp,ShowHiddenPage,RestartClient,RefreshLocation,ExportDiagnostics,OpenEmulator,CloseEmulator,CheckUpdate;
- public Action SaveBackend,SavePosition;
- public bool ApiSelected {get{return Find<ComboBox>("SignInMethod").SelectedIndex==1;}}
- public string ApiAccount {get{return Find<TextBox>("ApiAccount").Text.Trim();}}
- public string ApiPassword {get{return Find<TextBox>("ApiPasswordVisible").Visibility==Visibility.Visible?Find<TextBox>("ApiPasswordVisible").Text:Find<PasswordBox>("ApiPassword").Password;}}
- public void ClearApiPassword(){Find<PasswordBox>("ApiPassword").Clear();Find<TextBox>("ApiPasswordVisible").Clear();SetPasswordVisible(false);}
- public void LoadSavedApiPassword(Config config){
-  ClearApiPassword();
-  if(String.IsNullOrEmpty(config.ApiSecret))return;
-  try{Find<PasswordBox>("ApiPassword").Password=ApiBackend.Password(config);}
-  catch(InvalidOperationException){Feedback("已保存的密码无法在当前 Windows 用户下解密，请重新填写。",true);}
- }
- void SetPasswordVisible(bool visible){
-  var hidden=Find<PasswordBox>("ApiPassword");var plain=Find<TextBox>("ApiPasswordVisible");
-  if((plain.Visibility==Visibility.Visible)==visible)return;
-  if(visible){plain.Text=hidden.Password;hidden.Clear();}else{hidden.Password=plain.Text;plain.Clear();}
-  hidden.Visibility=visible?Visibility.Collapsed:Visibility.Visible;
-  plain.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
-  Find<System.Windows.Shapes.Path>("PasswordEyeSlash").Visibility=visible?Visibility.Visible:Visibility.Collapsed;
-  var button=Find<Button>("ToggleApiPassword");string label=visible?"隐藏密码":"显示密码";button.ToolTip=label;
-  System.Windows.Automation.AutomationProperties.SetName(button,label);
- }
- public Action<bool> SetAutoCloseEmulator;
- public T Find<T>(string name)where T:class{return Root.FindName(name) as T;}
- public string EmulatorPath {get{return Find<TextBox>("EmulatorPath").Text.Trim().Trim('"');}}
- public string EmulatorIndex {get{return Find<TextBox>("EmulatorIndex").Text.Trim();}}
- public string FixedPosition {get{return Find<TextBox>("FixedLongitude").Text.Trim()+","+Find<TextBox>("FixedLatitude").Text.Trim();}}
- public string Time {get{return Convert.ToString(Find<ComboBox>("HourPicker").SelectedItem)+":"+Convert.ToString(Find<ComboBox>("MinutePicker").SelectedItem);}}
- public bool Enabled {get{return Find<CheckBox>("EnabledToggle").IsChecked==true;}}
- public bool StartupEnabled {get{return Find<CheckBox>("StartupToggle").IsChecked==true;}}
- public Dashboard(Config config){
+internal class Dashboard : Window {
+ readonly Config config;
+ public readonly UserControl Root;
+ public Action<Account> CheckRequested,ProbeRequested;
+ public Action Saved,UpdateRequested,UpdateSourceChanged;
+ public Func<bool> IsBusy,ReadStartup;
+ public Action<bool> WriteStartup;
+ internal Action<Config> Persist=Store.Save;
+ internal Action<Config,Account> Remove=Store.RemoveAccount;
+ internal Func<Account,Dictionary<string,string>> ReadHistory=Store.History;
+ internal Func<string,MessageBoxButton,MessageBoxResult> Ask;
+ bool loading,newAccount,dirty;
+ string editingId;
+ DateTime month;DateTime logDay;
+ public T Find<T>(string name) where T:class{return Root.FindName(name) as T;}
+ Account Selected {get{return config.Accounts.FirstOrDefault(a=>a.Id==editingId);}}
+ static readonly CultureInfo Culture=CultureInfo.GetCultureInfo("zh-CN");
+ public Dashboard(Config value){
+  config=value;if(config.Accounts==null)config.Accounts=new List<Account>();
   using(var stream=typeof(Dashboard).Assembly.GetManifestResourceStream("FzuAttendance.Ui.xaml")){Root=(UserControl)XamlReader.Load(stream);}
-  Find<ComboBox>("SignInMethod").ItemsSource=new[]{"模拟器签到","接口签到"};
-  Find<ComboBox>("SignInMethod").SelectedIndex=config.Backend=="api"?1:0;
-  Find<TextBox>("ApiAccount").Text=config.ApiAccount;LoadSavedApiPassword(config);
-  Hook("ToggleApiPassword",delegate{SetPasswordVisible(Find<TextBox>("ApiPasswordVisible").Visibility!=Visibility.Visible);});
-  Hook("SavePosition",delegate{if(SavePosition!=null)SavePosition();});
-  Hook("SaveBackend",delegate{if(SaveBackend!=null)SaveBackend();});
-  var image=Path.Combine(Store.Dir,"assets","app.png");if(File.Exists(image)){var bitmap=new BitmapImage();bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.UriSource=new Uri(image);bitmap.EndInit();Find<Image>("BrandIcon").Source=bitmap;}
-  Find<ComboBox>("HourPicker").ItemsSource=new[]{"21","22","23"};Find<ComboBox>("MinutePicker").ItemsSource=Enumerable.Range(0,60).Select(x=>x.ToString("00")).ToArray();
-  string chosen=Rules.ValidTime(config.Time)?config.Time:"21:05";Find<ComboBox>("HourPicker").SelectedItem=chosen.Split(':')[0];Find<ComboBox>("MinutePicker").SelectedItem=chosen.Split(':')[1];
-  Find<CheckBox>("EnabledToggle").IsChecked=config.Enabled;Find<CheckBox>("StartupToggle").IsChecked=Startup.Enabled();
-  Find<TextBox>("EmulatorPath").Text=config.EmulatorPath;Find<TextBox>("EmulatorIndex").Text=config.EmulatorIndex.ToString();
-  var point=(config.FixedPosition??"").Split(',');if(point.Length==2){Find<TextBox>("FixedLongitude").Text=point[0];Find<TextBox>("FixedLatitude").Text=point[1];}
-  Hook("ResetPosition",delegate{var p=Config.DefaultPosition.Split(',');Find<TextBox>("FixedLongitude").Text=p[0];Find<TextBox>("FixedLatitude").Text=p[1];Feedback("已填入旗山校区默认位置，点击保存签到位置后生效。",false);});
-  Hook("ReadPosition",delegate{try{int index;if(!Int32.TryParse(EmulatorIndex,out index))throw new InvalidOperationException("请确认模拟器编号。");var c=new Config{EmulatorPath=EmulatorPath,EmulatorIndex=index,FixedPosition=""};string raw=MuMuClient.Is(c)?MuMuClient.ReadDefaultPosition(c):AndroidClient.SavedPosition(c);var p=raw.Split(',');Find<TextBox>("FixedLongitude").Text=p[0];Find<TextBox>("FixedLatitude").Text=p[1];Feedback("已读取默认位置，请核对是你实际选择的位置后，点击保存签到位置。",false);}catch(Exception e){Feedback(e is InvalidOperationException?e.Message:"未能读取，请填写经度和纬度。",true);}});
-  string[] nav={"NavOverview","NavSchedule","NavEnvironment","NavLogs"};for(int i=0;i<nav.Length;i++){int index=i;Find<RadioButton>(nav[i]).Checked+=delegate{Page(index);};}
-  Hook("SaveSchedule",delegate{if(SaveSchedule!=null)SaveSchedule();});Hook("SaveEnvironment",delegate{if(SaveEnvironment!=null)SaveEnvironment();});Hook("CheckConnection",delegate{if(CheckConnection!=null)CheckConnection();});Hook("AttemptNow",delegate{if(AttemptNow!=null)AttemptNow();});Hook("LoginHelp",delegate{if(LoginHelp!=null)LoginHelp();});
-  Hook("CheckUpdate",delegate{if(CheckUpdate!=null)CheckUpdate();});
-  Hook("OpenEmulator",delegate{if(OpenEmulator!=null)OpenEmulator();});Hook("CloseEmulator",delegate{if(CloseEmulator!=null)CloseEmulator();});
-  Hook("RestartClient",delegate{if(RestartClient!=null)RestartClient();});Hook("RefreshLocation",delegate{if(RefreshLocation!=null)RefreshLocation();});Hook("ExportDiagnostics",delegate{if(ExportDiagnostics!=null)ExportDiagnostics();});Hook("ShowHiddenPage",delegate{if(ShowHiddenPage!=null)ShowHiddenPage();});Hook("GoLogs",delegate{Find<RadioButton>("NavLogs").IsChecked=true;});Hook("RefreshLogs",LoadLogs);
-  Hook("BrowseEmulator",delegate{using(var dialog=new System.Windows.Forms.OpenFileDialog{Title="选择 MuMu 控制程序（兼容雷电）",Filter="模拟器控制程序|ldconsole.exe;mumu-cli.exe;MuMuManager.exe",CheckFileExists=true,FileName="mumu-cli.exe"}){if(dialog.ShowDialog()==System.Windows.Forms.DialogResult.OK){Find<TextBox>("EmulatorPath").Text=dialog.FileName;Feedback("已选择模拟器，点击保存签到位置后生效。",false);}}});
-  Hook("DetectEmulator",async delegate{var button=Find<Button>("DetectEmulator");string previous=EmulatorPath;button.IsEnabled=false;Feedback("正在优先查找 MuMu…",false);try{string found=await System.Threading.Tasks.Task.Run(()=>AndroidClient.Detect(previous));if(found!=null){Find<TextBox>("EmulatorPath").Text=found;Feedback((MuMuClient.IsPath(found)?"已找到 MuMu":"已找到雷电（兼容模式）")+"，点击保存签到位置后生效。",false);}else Feedback("未找到 MuMu，请点“选择模拟器”选择 nx_main 中的 mumu-cli.exe。",true);}catch{Feedback("查找未完成，请手动选择 MuMu 控制程序。",true);}finally{button.IsEnabled=true;}});
-  Find<TextBox>("EmulatorPath").TextChanged+=delegate{PathStatus();};Find<TextBox>("EmulatorIndex").TextChanged+=delegate{PathStatus();};
-  var autoClose=Find<CheckBox>("AutoCloseEmulator");autoClose.Click+=delegate{if(SetAutoCloseEmulator!=null)SetAutoCloseEmulator(autoClose.IsChecked==true);};
-  Page(0);Refresh(config);LoadLogs();
+  Content=Root;Title="晚点名助手";MinWidth=920;MinHeight=690;Width=config.WindowWidth>=920?config.WindowWidth:1160;Height=config.WindowHeight>=690?config.WindowHeight:820;
+  WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=Brushes.White;if(config.WindowMaximized)WindowState=WindowState.Maximized;
+  Ask=Confirm;month=new DateTime(Store.Now().Year,Store.Now().Month,1);
+  Find<ComboBox>("HourPicker").ItemsSource=new[]{"21","22","23"};Find<ComboBox>("MinutePicker").ItemsSource=Enumerable.Range(0,60).Select(n=>n.ToString("00")).ToArray();
+  Find<ListBox>("AccountsList").SelectionChanged+=delegate{SelectFromList();};
+  foreach(string name in new[]{"AccountLabel","LoginAccount","Longitude","Latitude"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
+  Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{MarkDirty();};
+  Find<CheckBox>("AutoEnabled").Click+=delegate{MarkDirty();};
+  Find<ComboBox>("HourPicker").SelectionChanged+=delegate{MarkDirty();};Find<ComboBox>("MinutePicker").SelectionChanged+=delegate{MarkDirty();};
+  Hook("AddAccount",AddAccount);Hook("SaveAccount",delegate{SaveAccount();});Hook("DiscardEdits",DiscardEdits);Hook("RemoveAccount",RemoveAccount);
+  Hook("CheckNow",delegate{Request(CheckRequested);});Hook("Probe",delegate{Request(ProbeRequested);});
+  Hook("PreviousMonth",delegate{ChangeMonth(-1);});Hook("NextMonth",delegate{ChangeMonth(1);});Hook("TodayMonth",delegate{month=new DateTime(Store.Now().Year,Store.Now().Month,1);RefreshCalendar();});
+  Find<TextBox>("UpdateSourceInput").TextChanged+=delegate{RefreshUpdateSourceState();};
+  Hook("SaveUpdateSource",delegate{SaveUpdateSource(Find<TextBox>("UpdateSourceInput").Text);});
+  Hook("DefaultUpdateSource",delegate{SaveUpdateSource(UpdateClient.DefaultSource);});
+  LoadUpdateSource();
+  Hook("CheckUpdate",delegate{if(UpdateRequested!=null)UpdateRequested();});
+  Hook("DefaultPosition",delegate{string[] p=Account.DefaultPosition.Split(',');Find<TextBox>("Longitude").Text=p[0];Find<TextBox>("Latitude").Text=p[1];});
+  Hook("RefreshLogs",delegate{PopulateLogDates();});Find<ComboBox>("LogDate").SelectionChanged+=delegate{if(!loading)LoadLogs();};
+  Find<ComboBox>("MonthJump").SelectionChanged+=delegate{if(!loading&&Find<ComboBox>("MonthJump").SelectedItem!=null){DateTime chosen;if(DateTime.TryParseExact((string)Find<ComboBox>("MonthJump").SelectedItem,"yyyy-MM",CultureInfo.InvariantCulture,DateTimeStyles.None,out chosen)){month=chosen;RefreshCalendar();}}};
+  Find<CheckBox>("StartupToggle").Click+=delegate{
+   bool wanted=Find<CheckBox>("StartupToggle").IsChecked==true;
+   try{if(WriteStartup==null)throw new InvalidOperationException();WriteStartup(wanted);RefreshStatus(wanted?"已启用开机启动。":"已关闭开机启动。");}
+   catch{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();RefreshStatus("开机启动设置未完成，请检查系统权限后重试。");}
+  };
+  Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();};
+  Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!AllowLeave())e.Cancel=true;};
+  RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，设置仅保存在本机。":"已载入当前账号的设置与本地签到记录。");PopulateLogDates();
  }
- void Hook(string name,Action callback){Find<Button>(name).Click+=delegate{callback();};}
- void PathStatus(){bool ok=AndroidClient.ValidConsole(EmulatorPath);var label=Find<TextBlock>("EnvironmentStatus");label.Text=ok?"已找到模拟器":"尚未找到模拟器";label.Foreground=new SolidColorBrush(ok?Color.FromRgb(36,124,104):Color.FromRgb(161,99,45));}
- public void Feedback(string text,bool error){var label=Find<TextBlock>("Feedback");label.Text=text;label.Foreground=new SolidColorBrush(error?Color.FromRgb(166,74,64):Color.FromRgb(60,106,147));}
- public void Page(int index){string[] nav={"NavOverview","NavSchedule","NavEnvironment","NavLogs"};if(Find<RadioButton>(nav[index]).IsChecked!=true)Find<RadioButton>(nav[index]).IsChecked=true;string[] pages={"OverviewPage","SchedulePage","EnvironmentPage","LogsPage"};string[] titles={"签到概览","签到设置","运行环境","运行记录"};string[] subtitles={"今天的签到安排与运行状态","设定时间，剩下的交给后台","优先使用 MuMu，兼容雷电模拟器","每一次检查与签到，都有记录"};for(int i=0;i<pages.Length;i++)Find<FrameworkElement>(pages[i]).Visibility=i==index?Visibility.Visible:Visibility.Collapsed;Find<TextBlock>("PageTitle").Text=titles[index];Find<TextBlock>("PageSubtitle").Text=subtitles[index];if(index==3)LoadLogs();}
- public void Refresh(Config config){
-  bool api=config.Backend=="api";
-  foreach(string name in new[]{"ShowHiddenPage","RestartClient","RefreshLocation","OpenEmulator","CloseEmulator"})Find<Button>(name).IsEnabled=!api;
-  Find<TextBlock>("ApiAccountState").Text=String.IsNullOrEmpty(config.ApiSecret)?"请填写账号与密码":"密码已加密保存，点击眼睛可查看";
-Find<CheckBox>("AutoCloseEmulator").IsChecked=config.AutoCloseEmulator;var now=Store.Now();bool done=config.SuccessDate==now.ToString("yyyy-MM-dd");
-var greenBackground=new SolidColorBrush(Color.FromRgb(230,245,237));
-var greenText=new SolidColorBrush(Color.FromRgb(28,111,70));
-bool enabled=config.Enabled&&!config.ManualEmulator;
-Find<Border>("RunBadgeCard").Background=enabled?greenBackground:new SolidColorBrush(Color.FromRgb(228,237,249));
-Find<TextBlock>("RunBadge").Foreground=enabled?greenText:new SolidColorBrush(Color.FromRgb(24,52,82));
-Find<Border>("TodayCard").Background=done?greenBackground:Brushes.White;
-Find<Border>("TodayCard").BorderBrush=done?new SolidColorBrush(Color.FromRgb(170,217,190)):new SolidColorBrush(Color.FromRgb(225,232,241));
-Find<TextBlock>("TodayValue").Foreground=done?greenText:new SolidColorBrush(Color.FromRgb(24,52,82));
-foreach(string label in new[]{"TodayLabel","TodayHint"})Find<TextBlock>(label).Foreground=done?greenText:new SolidColorBrush(Color.FromRgb(120,137,159));Find<TextBlock>("RunBadge").Text=config.ManualEmulator?"手动操作中":config.Enabled?"自动签到已开启":"自动签到已暂停";Find<TextBlock>("PlanValue").Text=config.Time;Find<TextBlock>("TodayValue").Text=done?"已签到":"待签到";Find<TextBlock>("StateText").Text=config.LastState;Find<TextBlock>("DateText").Text=now.ToString("MM月dd日 dddd",System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));string next="下次计划：";TimeSpan planned;TimeSpan.TryParse(config.Time,out planned);next+=config.ManualEmulator?"手动操作中，关闭模拟器后恢复定时":!config.Enabled?"自动签到已暂停":done?"明天 "+config.Time:now.TimeOfDay<=planned?"今天 "+config.Time:Rules.InWindow(now)?"当前在签到时段，将检查并尝试补签":"明天 "+config.Time;Find<TextBlock>("NextRun").Text=next;PathStatus();}
- public void LoadLogs(){try{string[] lines=File.Exists(Store.FilePath("运行日志.txt"))?File.ReadAllLines(Store.FilePath("运行日志.txt")):new string[0];Find<TextBox>("LogsText").Text=lines.Length==0?"暂无运行记录":String.Join(Environment.NewLine,lines.Reverse().Take(500).Reverse());Find<TextBox>("LogsText").ScrollToEnd();Find<TextBlock>("RecentLogs").Text=lines.Length==0?"暂无运行记录":String.Join(Environment.NewLine,lines.Reverse().Take(2).Reverse());}catch{Find<TextBlock>("RecentLogs").Text="记录暂时无法读取，请稍后刷新。";}}
- public static void CheckInteractions(Config config){
-  var view=new Dashboard(config);Action<bool,string> require=delegate(bool ok,string message){if(!ok)throw new InvalidOperationException(message);};
-  view.Find<PasswordBox>("ApiPassword").Password="test-password";view.Find<Button>("ToggleApiPassword").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(view.ApiPassword=="test-password"&&view.Find<TextBox>("ApiPasswordVisible").Visibility==Visibility.Visible,"显示密码失败");view.Find<TextBox>("ApiPasswordVisible").Text="edited-password";view.Find<Button>("ToggleApiPassword").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(view.ApiPassword=="edited-password"&&view.Find<TextBox>("ApiPasswordVisible").Text=="","隐藏密码未保留编辑或清除明文");view.Find<Button>("ToggleApiPassword").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));view.ClearApiPassword();require(view.ApiPassword==""&&view.Find<TextBox>("ApiPasswordVisible").Visibility==Visibility.Collapsed,"保存后应清空并隐藏密码");
-  var savedPassword=new Config{ApiSecret=ApiBackend.Protect("SavedExample123!")};view.LoadSavedApiPassword(savedPassword);require(view.ApiPassword=="SavedExample123!"&&view.Find<PasswordBox>("ApiPassword").Visibility==Visibility.Visible,"保存后应以黑点保留密码");view.Find<Button>("ToggleApiPassword").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(view.Find<TextBox>("ApiPasswordVisible").Text=="SavedExample123!","保存后眼睛应显示原文");var reopened=new Dashboard(savedPassword);require(reopened.ApiPassword=="SavedExample123!"&&reopened.Find<PasswordBox>("ApiPassword").Visibility==Visibility.Visible,"重新打开应加载已保存密码");view.ClearApiPassword();
-  view.Page(2);view.Find<PasswordBox>("ApiPassword").Password="Example123!";view.SetPasswordVisible(true);
-  for(int passwordState=0;passwordState<2;passwordState++){
-   view.Root.Measure(new Size(1060,720));view.Root.Arrange(new Rect(0,0,1060,720));view.Root.UpdateLayout();
-   var passwordImage=new RenderTargetBitmap(1060,720,96,96,PixelFormats.Pbgra32);passwordImage.Render(view.Root);
-   var passwordEncoder=new PngBitmapEncoder();passwordEncoder.Frames.Add(BitmapFrame.Create(passwordImage));
-   using(var passwordStream=File.Create(Store.FilePath(passwordState==0?"password-visible-test.png":"password-hidden-test.png")))passwordEncoder.Save(passwordStream);
-   view.SetPasswordVisible(false);
+ void LoadUpdateSource(){Find<TextBox>("UpdateSourceInput").Text=config.UpdateSource;Find<TextBlock>("CurrentUpdateSource").Text="当前来源："+config.UpdateSource;RefreshUpdateSourceState();}
+ void RefreshUpdateSourceState(){
+  var input=Find<TextBox>("UpdateSourceInput");var state=Find<TextBlock>("UpdateSourceState");if(input==null||state==null)return;
+  bool changed=!String.Equals(input.Text,config.UpdateSource,StringComparison.Ordinal);
+  state.Text=changed?"未保存；检查更新仍使用当前来源。":"GitHub 仓库 · 保存后生效";
+ }
+ internal bool SaveUpdateSource(string input){
+  string source;try{source=UpdateClient.NormalizeSource(input);}catch(InvalidOperationException){RefreshStatus("更新来源无效。请输入 owner/repo 或 GitHub 仓库网址。");return false;}
+  bool changed=!String.Equals(source,config.UpdateSource,StringComparison.OrdinalIgnoreCase);
+  try{var staged=Snapshot();staged.UpdateSource=source;if(changed)staged.SkippedUpdateVersion="";Persist(staged);}
+  catch{RefreshStatus("更新来源保存失败，检查更新仍使用原来源。请检查存储空间和权限后重试。");return false;}
+  config.UpdateSource=source;if(changed)config.SkippedUpdateVersion="";LoadUpdateSource();
+  if(changed&&UpdateSourceChanged!=null)UpdateSourceChanged();
+  RefreshStatus("更新来源已保存："+source+"。仅安装你信任的仓库发布的安装包。");return true;
+ }
+ bool ReadStartupSafe(){try{return ReadStartup!=null&&ReadStartup();}catch{return false;}}
+ internal bool PrepareExit(){return AllowLeave();}
+ void NotifySaved(){try{if(Saved!=null)Saved();}catch{RefreshStatus("设置已保存；刷新运行计划未完成，请重新打开窗口。");}}
+ MessageBoxResult Confirm(string text,MessageBoxButton buttons){var fallback=buttons==MessageBoxButton.YesNo?MessageBoxResult.No:MessageBoxResult.Cancel;return IsVisible?MessageBox.Show(this,text,"晚点名助手",buttons,MessageBoxImage.Warning,fallback):MessageBox.Show(text,"晚点名助手",buttons,MessageBoxImage.Warning,fallback);}
+ void Hook(string name,Action action){Find<Button>(name).Click+=delegate{action();};}
+ bool Busy(){if(IsBusy!=null&&IsBusy()){RefreshStatus("正在处理签到，请等待本次操作结束后再修改账号。");return true;}return false;}
+ void MarkDirty(){if(loading)return;dirty=true;Find<TextBlock>("EditState").Text="有未保存的修改";}
+ Config Snapshot(){return Store.Json.Deserialize<Config>(Store.Json.Serialize(config));}
+ void RebuildList(string selected){
+  loading=true;var list=Find<ListBox>("AccountsList");list.Items.Clear();
+  for(int i=0;i<config.Accounts.Count;i++){var account=config.Accounts[i];list.Items.Add(new ListBoxItem{Content=String.IsNullOrWhiteSpace(account.Label)?"账号 "+(i+1):account.Label,Tag=account.Id,Padding=new Thickness(12,12,12,12)});}
+  var chosen=config.Accounts.FirstOrDefault(a=>a.Id==selected)??config.Accounts.FirstOrDefault();
+  if(chosen!=null)list.SelectedIndex=config.Accounts.IndexOf(chosen);loading=false;LoadEditor(chosen);
+ }
+ void RestoreSelection(){loading=true;var list=Find<ListBox>("AccountsList");list.SelectedIndex=-1;foreach(ListBoxItem item in list.Items)if((string)item.Tag==editingId){list.SelectedItem=item;break;}loading=false;}
+ void SelectFromList(){
+  if(loading)return;var item=Find<ListBox>("AccountsList").SelectedItem as ListBoxItem;if(item==null)return;string id=(string)item.Tag;
+  if(id==editingId&&!newAccount)return;if(Busy()||!AllowLeave()){RestoreSelection();return;}
+  try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);NotifySaved();}
+  catch{RestoreSelection();RefreshStatus("切换账号未保存，仍停留在原账号，请重试。");}
+ }
+ void LoadEditor(Account account){
+  loading=true;newAccount=account==null;editingId=account==null?null:account.Id;
+  Find<TextBox>("AccountLabel").Text=account==null?"":account.Label;
+  Find<TextBox>("LoginAccount").Text=account==null?"":account.ApiAccount;Find<PasswordBox>("LoginPassword").Clear();
+  string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<ComboBox>("HourPicker").SelectedItem=t.Length==2?t[0]:"21";Find<ComboBox>("MinutePicker").SelectedItem=t.Length==2?t[1]:"05";
+  Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
+  Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
+  Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"账号设置";
+  Find<TextBlock>("PasswordHint").Text=account==null?"输入密码后加密保存在本机。":"留空保留已保存的密码；填写后替换。";
+  Find<TextBlock>("CurrentAccount").Text=account==null?"尚未选择账号":String.IsNullOrWhiteSpace(account.Label)?"当前账号":account.Label;
+  Find<Button>("RemoveAccount").IsEnabled=account!=null;Find<Button>("CheckNow").IsEnabled=account!=null;Find<Button>("Probe").IsEnabled=account!=null;
+  dirty=false;Find<TextBlock>("EditState").Text="";loading=false;RefreshCalendar();
+ }
+ bool SameEditor(Account account,string id,bool adding){return editingId==id&&newAccount==adding&&Object.ReferenceEquals(Selected,account)&&(account==null||config.Accounts.Any(a=>Object.ReferenceEquals(a,account)&&a.Id==id));}
+ void DiscardEdits(){
+  if(Busy())return;var account=Selected;string id=editingId;bool adding=newAccount;
+  if(dirty&&Ask("放弃当前尚未保存的修改？",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+  if(Busy()||!SameEditor(account,id,adding))return;LoadEditor(account);
+ }
+ bool AllowLeave(){
+  if(!dirty)return true;var account=Selected;string id=editingId;bool adding=newAccount;
+  var choice=Ask("当前账号有未保存的修改。\n选择“是”保存后继续；“否”放弃修改；“取消”留在当前编辑。",MessageBoxButton.YesNoCancel);
+  if(choice==MessageBoxResult.Cancel||Busy()||!SameEditor(account,id,adding))return false;
+  if(choice==MessageBoxResult.Yes)return SaveAccount();if(choice==MessageBoxResult.No){LoadEditor(account);return true;}return false;
+ }
+ void AddAccount(){if(Busy()||!AllowLeave())return;loading=true;Find<ListBox>("AccountsList").SelectedIndex=-1;loading=false;LoadEditor(null);Find<TabControl>("MainTabs").SelectedIndex=1;Find<TextBox>("AccountLabel").Focus();RefreshStatus("填写账号后点击保存；每个账号有独立的签到设置和记录。");}
+ internal bool SaveAccount(){
+  if(Busy())return false;string label=Find<TextBox>("AccountLabel").Text.Trim(),login=Find<TextBox>("LoginAccount").Text.Trim();
+  if(label.Length==0||label.Length>80||login.Length==0||login.Length>120){RefreshStatus("请填写账号名称（1–80字）和登录账号（1–120字）。");return false;}
+  var original=Selected;if(!newAccount&&(original==null||!String.Equals(original.ApiAccount,login,StringComparison.Ordinal))){RefreshStatus("登录账号不能在原账号上更换。请新增独立账号，以免混用历史和登录会话。");return false;}
+  if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从左侧选择并编辑。");return false;}
+  string hour=Find<ComboBox>("HourPicker").SelectedItem as string,minute=Find<ComboBox>("MinutePicker").SelectedItem as string;int h,m;
+  if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请选择 21:00–23:59 内的签到时间。");return false;}
+  string lng=Find<TextBox>("Longitude").Text.Trim(),lat=Find<TextBox>("Latitude").Text.Trim();double x,y;
+  if(!Double.TryParse(lng,NumberStyles.Float,CultureInfo.InvariantCulture,out x)||!Double.TryParse(lat,NumberStyles.Float,CultureInfo.InvariantCulture,out y)||Double.IsNaN(x)||Double.IsNaN(y)||Double.IsInfinity(x)||Double.IsInfinity(y)||x < -180||x>180||y < -90||y>90){RefreshStatus("请填写有效位置：经度 −180 至 180，纬度 −90 至 90。");return false;}
+  var password=Find<PasswordBox>("LoginPassword");if((newAccount||String.IsNullOrEmpty(original.ApiSecret))&&password.Password.Length==0){RefreshStatus("请填写登录密码。");return false;}
+  try{
+   Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
+   updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
+   updated.Time=hour+":"+minute;updated.FixedPosition=x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
+   var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
+   if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;}
+   config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);NotifySaved();RefreshStatus("账号设置已保存，密码已加密保存在本机。");return true;
+  }catch{RefreshStatus("账号设置保存失败，原配置仍保留。请检查存储空间和权限后重试。");return false;}
+ }
+ void RemoveAccount(){
+  if(Busy())return;var account=Selected;if(account==null)return;string id=account.Id;
+  if(Ask("移除当前账号将删除它的已保存密码、登录会话和本地签到历史，无法恢复。\n其他账号不受影响。确认移除当前账号？",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+  // 模态确认会处理计时器消息；返回后在同一 dispatcher 调用栈内重新核实，再同步移除。
+  if(Busy())return;
+  if(!SameEditor(account,id,false)||config.SelectedId!=id){RefreshStatus("账号选择已变化，本次未移除，请重新选择账号后操作。");return;}
+  try{Remove(config,account);RebuildList(config.SelectedId);NotifySaved();RefreshStatus("账号及其本地凭据、登录会话和历史已移除。");}
+  catch{bool gone=!config.Accounts.Any(a=>a.Id==account.Id);if(gone){RebuildList(config.SelectedId);NotifySaved();RefreshStatus("账号已移除；部分本地残留数据清理未完成，请检查文件权限。");}else RefreshStatus("移除失败，账号与原设置仍保留，请重试。");}
+ }
+ void Request(Action<Account> action){if(Busy())return;if(dirty){RefreshStatus("请先保存或放弃当前修改，再检查连接或签到。");return;}var account=Selected;if(account==null){RefreshStatus("请先新增并保存账号。");return;}if(action!=null)action(account);}
+ public void RefreshStatus(string message){if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(delegate{RefreshStatus(message);}));return;}Find<TextBlock>("Feedback").Text=SafeLog(message??"");RefreshCalendar();}
+ public static DateTime CalendarStart(DateTime now){return new DateTime(now.Year,now.Month,1).AddYears(-4);}
+ void ChangeMonth(int step){DateTime target=month.AddMonths(step),now=Store.Now();if(target>=CalendarStart(now)&&target<=new DateTime(now.Year,now.Month,1)){month=target;RefreshCalendar();}}
+ static string StateText(string state){if(state=="success")return "成功";if(state=="pending")return "处理中";if(state=="failed")return "失败";return state==null?"无记录":"未识别状态";}
+ static string StateColor(string state){return state=="success"?"#DCF3E7":state=="pending"?"#FFF0C8":state=="failed"?"#FBE4E3":state==null?"#F4F6F9":"#E8E2F4";}
+ public void RefreshCalendar(){
+  if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(RefreshCalendar));return;}
+  var now=Store.Now();if(logDay!=now.Date)PopulateLogDates();var end=new DateTime(now.Year,now.Month,1);if(month>end)month=end;if(month<CalendarStart(now))month=CalendarStart(now);
+  bool wasLoading=loading;loading=true;var jump=Find<ComboBox>("MonthJump");string[] months=Enumerable.Range(0,49).Select(i=>end.AddMonths(-i).ToString("yyyy-MM",CultureInfo.InvariantCulture)).ToArray();if(jump.Items.Count!=49||!String.Equals(jump.Items[0] as string,months[0],StringComparison.Ordinal))jump.ItemsSource=months;jump.SelectedItem=month.ToString("yyyy-MM",CultureInfo.InvariantCulture);loading=wasLoading;
+  Find<TextBlock>("MonthTitle").Text=month.ToString("yyyy年 M月",Culture);Find<TextBlock>("CalendarRange").Text=CalendarStart(now).ToString("yyyy.MM",CultureInfo.InvariantCulture)+" — "+end.ToString("yyyy.MM",CultureInfo.InvariantCulture)+" · 当前账号的本地记录";
+  Find<Button>("PreviousMonth").IsEnabled=month>CalendarStart(now);Find<Button>("NextMonth").IsEnabled=month<end;
+  Dictionary<string,string> history=new Dictionary<string,string>();bool unreadable=false;var account=Selected;
+  if(account!=null)try{history=ReadHistory(account)??new Dictionary<string,string>();}catch{unreadable=true;}
+  var grid=Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid");grid.Children.Clear();int offset=((int)month.DayOfWeek+6)%7;
+  int cells=((offset+DateTime.DaysInMonth(month.Year,month.Month)+6)/7)*7;grid.Rows=cells/7;
+  for(int i=0;i<cells;i++){
+   DateTime date=month.AddDays(i-offset);string state=null;history.TryGetValue(date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state);bool inMonth=date.Month==month.Month;
+   var stack=new StackPanel();stack.Children.Add(new TextBlock{Text=date.Day.ToString(),FontSize=17,FontWeight=date.Date==now.Date?FontWeights.Bold:FontWeights.Normal});
+   string status=account==null?"未选账号":unreadable?"读取失败":date.Date>now.Date&&state==null?"未到日期":StateText(state);stack.Children.Add(new TextBlock{Text=status,FontSize=11,Margin=new Thickness(0,3,0,0),TextWrapping=TextWrapping.Wrap});
+   var cell=new Border{Child=stack,Padding=new Thickness(9,4,7,4),Margin=new Thickness(2),MinHeight=44,CornerRadius=new CornerRadius(8),Opacity=inMonth?1:0.38,Background=(Brush)new BrushConverter().ConvertFromString(unreadable?"#F4F6F9":StateColor(state)),BorderBrush=date.Date==now.Date?new SolidColorBrush(Color.FromRgb(43,86,151)):Brushes.Transparent,BorderThickness=new Thickness(date.Date==now.Date?2:0)};
+   System.Windows.Automation.AutomationProperties.SetName(cell,date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" "+status);cell.ToolTip=date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" · "+status;grid.Children.Add(cell);
   }
-  view.ClearApiPassword();
-  view.Refresh(new Config{Enabled=true,SuccessDate=Store.Now().ToString("yyyy-MM-dd")});
-  require(((SolidColorBrush)view.Find<Border>("RunBadgeCard").Background).Color==Color.FromRgb(230,245,237),"开启时应显示绿色");
-  require(((SolidColorBrush)view.Find<Border>("TodayCard").Background).Color==Color.FromRgb(230,245,237),"已签到卡片应整体绿色");
-  view.Refresh(new Config{Enabled=false,SuccessDate=Store.Now().AddDays(-1).ToString("yyyy-MM-dd")});
-  require(((SolidColorBrush)view.Find<Border>("TodayCard").Background).Color==Colors.White,"跨日应恢复待签到卡片");
-  view.Find<RadioButton>("NavSchedule").IsChecked=true;require(view.Find<FrameworkElement>("SchedulePage").Visibility==Visibility.Visible,"导航没有切换");
-  view.Find<ComboBox>("HourPicker").SelectedItem="23";view.Find<ComboBox>("MinutePicker").SelectedItem="59";string time=null;view.SaveSchedule=delegate{time=view.Time;};view.Find<Button>("SaveSchedule").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(time=="23:59","保存时间异常");
-  view.Find<RadioButton>("NavEnvironment").IsChecked=true;require(view.Find<FrameworkElement>("EnvironmentPage").Visibility==Visibility.Visible,"环境导航异常");require(view.Root.FindName("WindowsOptions")==null&&view.Root.FindName("BackendPicker")==null,"仍残留旧客户端界面");
-  view.Find<Button>("ResetPosition").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(view.FixedPosition==Config.DefaultPosition,"恢复默认位置按钮异常");
-  bool apiSaved=false;view.SaveBackend=delegate{apiSaved=view.ApiSelected;};view.Find<ComboBox>("SignInMethod").SelectedIndex=1;view.Find<Button>("SaveBackend").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(apiSaved,"接口方式保存回调异常");view.Refresh(new Config{Backend="api"});require(!view.Find<Button>("OpenEmulator").IsEnabled,"接口模式应禁用模拟器入口");view.Refresh(new Config());require(view.Find<Button>("OpenEmulator").IsEnabled,"模拟器模式应恢复入口");
-  int count=0;view.CheckUpdate=delegate{count++;};view.OpenEmulator=delegate{count++;};view.CloseEmulator=delegate{count++;};view.RefreshLocation=delegate{count++;};view.CheckConnection=delegate{count++;};view.RestartClient=delegate{count++;};view.ExportDiagnostics=delegate{count++;};view.SaveEnvironment=delegate{count++;};
-  foreach(string name in new[]{"CheckUpdate","OpenEmulator","CloseEmulator","RefreshLocation","CheckConnection","RestartClient","ExportDiagnostics","SaveEnvironment"})view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));require(count==8,"按钮回调异常");
-  File.WriteAllText(Store.FilePath("界面检查.txt"),"通过：导航、时间保存、安卓运行环境、旧模式移除与功能按钮回调。未提交真实签到。");
+  string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);Find<TextBlock>("TodayState").Text=account==null?"先新增一个账号":unreadable?"记录读取失败":"今日 · "+StateText(today);
+  Find<TextBlock>("PlanState").Text=account==null?"账号设置相互独立":(account.Enabled?"自动签到 · ":"自动签到已暂停 · ")+account.Time;
  }
- public static void Render(string dir,Config config){Directory.CreateDirectory(dir);var view=new Dashboard(config);string[] names={"overview","schedule","environment","logs"};for(int i=0;i<4;i++){view.Page(i);view.Root.Measure(new Size(1060,720));view.Root.Arrange(new Rect(0,0,1060,720));view.Root.UpdateLayout();view.Root.Dispatcher.Invoke(DispatcherPriority.Render,new Action(delegate{}));var bitmap=new RenderTargetBitmap(1060,720,96,96,PixelFormats.Pbgra32);bitmap.Render(view.Root);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(Path.Combine(dir,names[i]+".png")))encoder.Save(stream);}}
+ void PopulateLogDates(){
+  bool previous=loading;loading=true;var combo=Find<ComboBox>("LogDate");string selected=combo.SelectedItem as string;bool followToday=selected==null||selected==logDay.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+  logDay=Store.Now().Date;var dates=Enumerable.Range(0,7).Select(i=>logDay.AddDays(-i).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).ToArray();combo.ItemsSource=dates;combo.SelectedItem=!followToday&&dates.Contains(selected)?selected:dates[0];loading=previous;LoadLogs();
+ }
+ internal string SafeLog(string value){
+  string text=value??"";foreach(var account in config.Accounts){if(!String.IsNullOrEmpty(account.ApiAccount))text=text.Replace(account.ApiAccount,"[账号已隐藏]");if(!String.IsNullOrEmpty(account.ApiSecret))text=text.Replace(account.ApiSecret,"[凭据已隐藏]");}
+  string password=Find<PasswordBox>("LoginPassword").Password;if(password.Length>0)text=text.Replace(password,"[密码已隐藏]");
+  return Regex.Replace(text,@"(?i)(password|passwd|token|cookie|authorization|secret|密码|验证码)\s*[:=：]\s*[^\s,;]+","$1=[已隐藏]");
+ }
+ void LoadLogs(){try{
+  string date=Find<ComboBox>("LogDate").SelectedItem as string;if(date==null)return;string path=Store.FilePath("运行日志.txt");var recent=new Queue<string>(4000);
+  if(File.Exists(path))foreach(string line in File.ReadLines(path))if(line.StartsWith(date+" ",StringComparison.Ordinal)){if(recent.Count==4000)recent.Dequeue();recent.Enqueue(line);}
+  Find<TextBox>("LogsText").Text=recent.Count==0?"当日暂无运行记录。":String.Join(Environment.NewLine,recent.Select(SafeLog));Find<TextBox>("LogsText").ScrollToEnd();
+ }catch{Find<TextBox>("LogsText").Text="日志读取失败，请检查文件权限后刷新。";}}
+ public static void Render(string dir,Config config){Directory.CreateDirectory(dir);var view=new Dashboard(config);view.Persist=delegate{};view.Width=1160;view.Height=820;for(int i=0;i<3;i++){view.Find<TabControl>("MainTabs").SelectedIndex=i;view.Root.Measure(new Size(1160,820));view.Root.Arrange(new Rect(0,0,1160,820));view.Root.UpdateLayout();var bitmap=new RenderTargetBitmap(1160,820,96,96,PixelFormats.Pbgra32);bitmap.Render(view.Root);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(Path.Combine(dir,new[]{"calendar","accounts","logs"}[i]+".png")))encoder.Save(stream);}view.Close();}
 }
 }
-
-
-
