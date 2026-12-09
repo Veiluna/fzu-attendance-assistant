@@ -15,6 +15,156 @@ internal static class AccountStoreTests {
  static string Settings { get { return Store.FilePath("settings.json"); } }
  static void Write(string text) { File.WriteAllText(Settings,text,Encoding.UTF8); }
  static void Reset(string root, string name) { Store.SetTestRoot(Path.Combine(root,(++fixture).ToString())); Store.Clock=delegate { return new DateTime(2028,2,29,22,0,0); }; }
+ static void WindowSizeTests(string root) {
+  const string oldDefault="{\"Accounts\":[],\"WindowWidth\":1160,\"WindowHeight\":820,\"WindowMaximized\":true,\"FutureField\":42}";
+  Reset(root,"window-new");
+  var config=Store.Read();
+  Require(config.WindowWidth==0 && config.WindowHeight==0 && !File.Exists(Settings),"首次启动直接使用新版窗口默认尺寸，无需创建设置");
+  config.WindowWidth=1160; config.WindowHeight=820; Store.SaveWindowGeometry(config);
+  config=Store.Read();
+  Require(config.WindowWidth==1160 && config.WindowHeight==820,"新版首次保存可以选用旧默认尺寸");
+
+  Reset(root,"window-old-default"); Write(oldDefault);
+  config=Store.Read();
+  Require(config.WindowWidth==0 && config.WindowHeight==0 && config.WindowMaximized,"旧默认尺寸清零，保留最大化状态");
+  Require(File.ReadAllText(Settings).Contains("\"FutureField\":42") && File.ReadAllText(Settings+".bak")==oldDefault,"窗口迁移保留未知字段和原配置备份");
+  config.WindowWidth=1160; config.WindowHeight=820; config.WindowMaximized=false; Store.SaveWindowGeometry(config);
+  DateTime stamp=new DateTime(2025,6,1,0,0,0,DateTimeKind.Utc); File.SetLastWriteTimeUtc(Settings,stamp);
+  string directory=Store.DataDir; Store.SetTestRoot(directory);
+  config=Store.Read();
+  Require(config.WindowWidth==1160 && config.WindowHeight==820 && !config.WindowMaximized,"用户重新设为旧默认尺寸后跨重启保留");
+  Require(File.GetLastWriteTimeUtc(Settings)==stamp,"已迁移的设置在读取时不重写");
+  Require(File.ReadAllText(Settings).Contains("\"FutureField\":42"),"窗口写回后仍保留原有扩展字段");
+
+  Reset(root,"window-custom-width"); Write("{\"Accounts\":[],\"WindowWidth\":1159,\"WindowHeight\":820}");
+  config=Store.Read();
+  Require(config.WindowWidth==1159 && config.WindowHeight==820,"保留只有宽度不同的自定义尺寸");
+  Reset(root,"window-custom-height"); Write("{\"Accounts\":[],\"WindowWidth\":1160,\"WindowHeight\":821,\"WindowMaximized\":true}");
+  config=Store.Read();
+  Require(config.WindowWidth==1160 && config.WindowHeight==821 && config.WindowMaximized,"保留只有高度不同的自定义尺寸及最大化状态");
+  Reset(root,"window-legacy");
+  Write("{\"Backend\":\"api\",\"ApiAccount\":\"window-test\",\"ApiSecret\":\"fixture-cipher\",\"apisecret\":\"retired-duplicate\",\"Enabled\":true,\"Time\":\"22:35\",\"SuccessDate\":\"2028-02-28\",\"ClientPath\":\"retired-client\",\"EmulatorPath\":\"retired-emulator\",\"WindowWidth\":1160,\"WindowHeight\":820,\"selectedid\":\"stale\",\"FutureExtension\":{\"Values\":[42,null]}}");
+  config=Store.Read();
+  var account=config.Accounts[0];
+  Require(config.WindowWidth==0 && config.WindowHeight==0 && config.SelectedId==account.Id,"旧单账号格式随账号迁移更新窗口尺寸和活动账号");
+  Require(account.ApiAccount=="window-test" && account.ApiSecret=="fixture-cipher" && account.Time=="22:35" && account.Enabled,"旧账号和凭据迁入账号记录");
+  var migrated=(Dictionary<string,object>)Store.Json.DeserializeObject(File.ReadAllText(Settings));
+  Require(!migrated.ContainsKey("ApiAccount") && !migrated.ContainsKey("ApiSecret") && !migrated.ContainsKey("apisecret") && !migrated.ContainsKey("selectedid"),"迁移后的配置移除顶层旧凭据及重复的新版设置键");
+  Require(!migrated.ContainsKey("ClientPath") && !migrated.ContainsKey("EmulatorPath") && !migrated.ContainsKey("SuccessDate") && config.UnattributedLegacySuccessDate=="2028-02-28","迁移移除废弃配置并维持全局旧日期的归属规则");
+  object extension;
+  Require(migrated.TryGetValue("FutureExtension",out extension) && Store.Json.Serialize(extension)=="{\"Values\":[42,null]}","旧单账号配置保留非遗留扩展字段及其内容");
+  var storedAccount=(Dictionary<string,object>)((object[])migrated["Accounts"])[0];
+  storedAccount["Enabled"]=false; Write(Store.Json.Serialize(migrated));
+  config.WindowWidth=1120; config.WindowHeight=780; config.WindowMaximized=true;
+  Store.SaveWindowGeometry(config);
+  config=Store.Read();
+  Require(config.WindowWidth==1120 && config.WindowHeight==780 && config.WindowMaximized && !config.Accounts[0].Enabled,"窗口写回保留最新的持久化账号变更");
+  migrated=(Dictionary<string,object>)Store.Json.DeserializeObject(File.ReadAllText(Settings));
+  Require(migrated.TryGetValue("FutureExtension",out extension) && Store.Json.Serialize(extension)=="{\"Values\":[42,null]}","旧配置迁移后紧接的窗口写回保留扩展内容");
+
+  Reset(root,"window-legacy-replaced");
+  var snapshot=new Config { WindowWidth=1040, WindowHeight=760, WindowMaximized=true };
+  var staleAccount=new Account { ApiAccount="window-A", ApiSecret="fixture-A" };
+  snapshot.Accounts.Add(staleAccount); snapshot.SelectedId=staleAccount.Id;
+  Store.Save(snapshot);
+  Write("{\"Backend\":\"api\",\"ApiAccount\":\"window-B\",\"ApiSecret\":\"fixture-B\",\"Enabled\":true,\"Time\":\"20:17\",\"SkippedUpdateVersion\":\"v9\",\"FutureExtension\":{\"Values\":[7,null]}}");
+  Store.SaveWindowGeometry(snapshot);
+  config=Store.Read();
+  Require(config.Accounts.Count==1 && config.Accounts[0].ApiAccount=="window-B" && config.Accounts[0].ApiSecret=="fixture-B" && config.Accounts[0].Enabled && config.Accounts[0].Time=="20:17","旧格式磁盘配置的账号、凭据和计划在窗口写回后保留");
+  Require(config.SelectedId==config.Accounts[0].Id && config.SelectedId!=staleAccount.Id && config.SkippedUpdateVersion=="v9","窗口迁移沿用磁盘账号的选择和全局设置");
+  Require(config.WindowWidth==1040 && config.WindowHeight==760 && config.WindowMaximized,"旧格式窗口写回采用快照中的窗口尺寸和最大化状态");
+  migrated=(Dictionary<string,object>)Store.Json.DeserializeObject(File.ReadAllText(Settings));
+  Require(migrated.TryGetValue("FutureExtension",out extension) && Store.Json.Serialize(extension)=="{\"Values\":[7,null]}" && !migrated.ContainsKey("ApiSecret"),"窗口迁移保留磁盘扩展字段并移除顶层旧凭据");
+
+  Reset(root,"window-write-failure"); Write(oldDefault);
+  using(var held=new FileStream(Settings+".tmp",FileMode.Create,FileAccess.Write,FileShare.None)) {
+   config=Store.Read();
+   Require(config.WindowWidth==0 && config.WindowHeight==0 && File.ReadAllText(Settings)==oldDefault,"临时写入失败仍使用新版默认尺寸并保留原设置");
+  }
+  Require(Store.Read().WindowWidth==0 && File.Exists(Settings+".bak"),"下次读取重试窗口迁移并备份原设置");
+ }
+ static void CalendarTests(string root) {
+  DateTime now=new DateTime(2028,2,29,22,0,0),current=new DateTime(2028,2,1),window=new DateTime(2024,2,1);
+  Reset(root,"calendar-new");
+  Require(Store.CalendarFirstMonth(now)==current,"新装日历从首次启动当月起");
+  string calendar=Store.FilePath("calendar.json"),saved=File.ReadAllText(calendar),directory=Store.DataDir;
+  Store.SetTestRoot(directory);
+  Require(Store.CalendarFirstMonth(now.AddMonths(1))==current && File.ReadAllText(calendar)==saved,"跨重启跨月保持首次使用月份");
+  Require(Store.CalendarFirstMonth(now.AddYears(6))==new DateTime(2030,2,1),"首次使用日期仍受四年窗口限制");
+  Reset(root,"calendar-before-config"); Store.Read(); var config=new Config(); config.Accounts.Add(new Account { Enabled=true }); Store.Save(config);
+  directory=Store.DataDir; Store.SetTestRoot(directory);
+  Require(Store.CalendarFirstMonth(now.AddMonths(1))==current,"首次读取空配置时已记住启动月");
+  string settingsBefore=File.ReadAllText(Settings); config.Accounts[0].Enabled=false; Store.Save(config);
+  Require(Store.CalendarFirstMonth(now)==current && Store.Read().Accounts[0].Enabled==false && File.ReadAllText(Settings)!=settingsBefore,"日历持久化不覆盖并发账号开关配置");
+  Reset(root,"calendar-upgrade-history"); Write("{\"Accounts\":[]}"); File.SetCreationTimeUtc(Settings,new DateTime(2027,6,10).AddHours(-8));
+  string historyDirectory=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(historyDirectory);
+  string historyPath=Path.Combine(historyDirectory,new Account().Id+".json"),history="{\"2026-11-06\":\"pending\",\"2027-03-02\":\"failed\"}";
+  File.WriteAllText(historyPath,history);
+  Require(Store.CalendarFirstMonth(now)==new DateTime(2026,11,1) && File.ReadAllText(historyPath)==history,"升级使用最早历史年月且不修改历史状态");
+  Reset(root,"calendar-upgrade-settings"); Write("{\"Accounts\":[]}"); File.SetCreationTimeUtc(Settings,new DateTime(2025,8,1).AddHours(-8));
+  Require(Store.CalendarFirstMonth(now)==new DateTime(2025,8,1),"无历史的升级采用配置创建月份");
+  Reset(root,"calendar-upgrade-backup"); historyDirectory=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(historyDirectory);
+  File.WriteAllText(Path.Combine(historyDirectory,new Account().Id+".json.bak"),"{\"2020-01-01\":\"success\"}");
+  Require(Store.CalendarFirstMonth(now)==window,"升级历史备份中的旧日期夹在四年窗口内");
+  Reset(root,"calendar-corrupt-metadata"); calendar=Store.FilePath("calendar.json"); File.WriteAllText(calendar,"{broken-calendar");
+  Require(Store.CalendarFirstMonth(now)==window && File.ReadAllText(calendar)=="{broken-calendar","坏日历元数据保守降级且不覆盖原件");
+  string diagnostic=File.ReadAllText(Store.FilePath("运行日志.txt")); Store.CalendarFirstMonth(now.AddSeconds(1));
+  Require(File.ReadAllText(Store.FilePath("运行日志.txt"))==diagnostic,"坏元数据刷新退避不会逐秒追加诊断");
+  Reset(root,"calendar-future-metadata"); calendar=Store.FilePath("calendar.json"); File.WriteAllText(calendar,"{\"FirstMonth\":\"2030-03\"}");
+  Require(Store.CalendarFirstMonth(now)==window && File.ReadAllText(calendar).Contains("2030-03"),"未来起点不隐藏当前历史且原件不被改写");
+  Reset(root,"calendar-corrupt-settings"); Write("{broken-settings");
+  Require(Store.CalendarFirstMonth(now)==window && File.ReadAllText(Settings)=="{broken-settings" && !File.Exists(Store.FilePath("calendar.json")),"升级配置损坏时保守降级不固化未知推断");
+  Reset(root,"calendar-corrupt-history"); historyDirectory=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(historyDirectory);
+  historyPath=Path.Combine(historyDirectory,new Account().Id+".json"); File.WriteAllText(historyPath,"{broken-history");
+  Require(Store.CalendarFirstMonth(now)==window && File.ReadAllText(historyPath)=="{broken-history" && !File.Exists(Store.FilePath("calendar.json")),"历史无法读取时保守降级且不触发修剪恢复");
+  Reset(root,"calendar-metadata-recovery"); calendar=Store.FilePath("calendar.json"); File.WriteAllText(calendar+".tmp","{\"FirstMonth\":\"2027-05\"}");
+  Require(Store.CalendarFirstMonth(now)==new DateTime(2027,5,1) && File.Exists(calendar),"中断的首次日历元数据写入可以恢复");
+  Reset(root,"calendar-valid-backup"); calendar=Store.FilePath("calendar.json"); File.WriteAllText(calendar,"broken-calendar"); File.WriteAllText(calendar+".bak","{\"FirstMonth\":\"2026-04\",\"FutureField\":\"keep\"}");
+  Require(Store.CalendarFirstMonth(now)==new DateTime(2026,4,1) && File.ReadAllText(calendar).Contains("FutureField") && Directory.GetFiles(Store.DataDir,"calendar.json.corrupt-*").Length==1,"日历从备份恢复且保留坏原件与未知字段");
+  Reset(root,"calendar-concurrent-config"); Store.CalendarFirstMonth(now); config=new Config(); config.Accounts.Add(new Account { Label="并发测试账号" }); Store.Save(config);
+  directory=Store.DataDir; Store.SetTestRoot(directory); Exception parallelError=null; bool monthsStable=true;
+  var calendarWorker=new System.Threading.Thread(delegate() { try { for(int i=0;i<12;i++) if(Store.CalendarFirstMonth(now.AddMonths(1))!=current) monthsStable=false; } catch(Exception error) { parallelError=error; } });
+  var settingsWorker=new System.Threading.Thread(delegate() { try { for(int i=0;i<12;i++) { config.Accounts[0].Enabled=i%2==0; Store.Save(config); } } catch(Exception error) { parallelError=error; } });
+  calendarWorker.Start(); settingsWorker.Start(); calendarWorker.Join(); settingsWorker.Join();
+  Require(parallelError==null && monthsStable && Store.Read().Accounts[0].Label=="并发测试账号" && !Store.Read().Accounts[0].Enabled,"并发刷新与账号开关互不覆盖持久数据");
+  Reset(root,"calendar-cache"); Require(Store.CalendarFirstMonth(now)==current,"日历缓存预热"); calendar=Store.FilePath("calendar.json");
+  using(var held=new FileStream(calendar,FileMode.Open,FileAccess.Read,FileShare.None)) Require(Store.CalendarFirstMonth(now)==current,"重复日历刷新不读取已缓存元数据");
+  Reset(root,"calendar-root-reset"); Require(Store.CalendarFirstMonth(now.AddMonths(1))==new DateTime(2028,3,1),"切换测试根目录清空日历缓存");
+  Reset(root,"calendar-write-failure"); calendar=Store.FilePath("calendar.json"); Directory.CreateDirectory(calendar);
+  Require(Store.CalendarFirstMonth(now)==window,"日历元数据不可写时保守降级"); Directory.Delete(calendar);
+  Require(Store.CalendarFirstMonth(now.AddMinutes(2))==current,"日历写入失败退避后可恢复");
+ }
+ static void CalendarReviewTests(string root) {
+  DateTime now=new DateTime(2028,2,29,22,0,0),first=new DateTime(2026,5,1),window=new DateTime(2024,2,1);
+  for(int order=0;order<2;order++) {
+   Reset(root,"calendar-empty-order"); string directory=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(directory);
+   string a=Path.Combine(directory,"00000000000000000000000000000001.json"),b=Path.Combine(directory,"fffffffffffffffffffffffffffffff1.json");
+   File.WriteAllText(a,order==0?"{}":"{\"2026-05-02\":\"pending\"}"); File.WriteAllText(b,order==0?"{\"2026-05-02\":\"pending\"}":"{}");
+   Require(Store.CalendarFirstMonth(now)==first,"合法空历史与有效历史的混合迁移不依赖文件顺序 "+order);
+  }
+  Reset(root,"calendar-only-empty-history"); string history=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(history); File.WriteAllText(Path.Combine(history,new Account().Id+".json"),"{}");
+  Require(Store.CalendarFirstMonth(now)==window,"只有空历史且无其他日期证据才保守放开四年");
+  Reset(root,"calendar-history-diagnostic"); history=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(history);
+  string path=Path.Combine(history,new Account().Id+".json"); File.WriteAllText(path,"{\"2026-05-02\":\"success\"}"); File.WriteAllText(path+".corrupt-12345678","broken-isolated-history"); File.WriteAllText(path+".bak","broken-backup");
+  Require(Store.CalendarFirstMonth(now)==first && File.ReadAllText(path+".corrupt-12345678")=="broken-isolated-history","有效主历史不因坏备份及隔离诊断残留失去可靠证据");
+  Reset(root,"calendar-history-backup-evidence"); history=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(history);
+  path=Path.Combine(history,new Account().Id+".json"); File.WriteAllText(path,"broken-primary"); File.WriteAllText(path+".bak","{\"2026-05-02\":\"failed\"}"); File.WriteAllText(path+".corrupt-12345678","broken-isolated-history");
+  Require(Store.CalendarFirstMonth(now)==first && File.ReadAllText(path)=="broken-primary","坏主历史只读采用同账本有效备份且不执行恢复");
+  Reset(root,"calendar-history-tmp-evidence"); history=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(history);
+  path=Path.Combine(history,new Account().Id+".json"); File.WriteAllText(path,"broken-primary"); File.WriteAllText(path+".bak","broken-backup"); File.WriteAllText(path+".tmp","{\"2026-05-02\":\"success\"}");
+  Require(Store.CalendarFirstMonth(now)==first && File.ReadAllText(path+".tmp").Contains("2026-05-02"),"同账本临时恢复候选可提供可靠日期证据");
+  Reset(root,"calendar-isolated-date-ignored"); history=Path.Combine(Store.DataDir,"history"); Directory.CreateDirectory(history);
+  path=Path.Combine(history,new Account().Id+".json"); File.WriteAllText(path,"{\"2026-05-02\":\"success\"}"); File.WriteAllText(path+".corrupt-12345678","{\"2020-01-01\":\"success\"}");
+  Require(Store.CalendarFirstMonth(now)==first,"可解析的隔离诊断也不能作为活动历史证据");
+  Reset(root,"calendar-invalid-recovery-preserved"); path=Store.FilePath("calendar.json"); File.WriteAllText(path,"broken-primary"); File.WriteAllText(path+".bak","{\"FirstMonth\":\"2030-03\"}"); File.WriteAllText(path+".tmp","{\"FirstMonth\":\"2031-01\"}");
+  Require(Store.CalendarFirstMonth(now)==window && File.ReadAllText(path)=="broken-primary" && Directory.GetFiles(Store.DataDir,"calendar.json.corrupt-*").Length==0,"所有未来恢复候选在写盘之前被排除且不挪走坏主件");
+  Reset(root,"calendar-future-primary-valid-backup"); path=Store.FilePath("calendar.json"); File.WriteAllText(path,"{\"FirstMonth\":\"2030-03\"}"); File.WriteAllText(path+".bak","{\"FirstMonth\":\"2026-05\"}");
+  Require(Store.CalendarFirstMonth(now)==first && File.ReadAllText(path).Contains("2026-05") && Directory.GetFiles(Store.DataDir,"calendar.json.corrupt-*").Length==1,"未来主件可从语义有效备份恢复");
+  Reset(root,"calendar-future-backup-valid-tmp"); path=Store.FilePath("calendar.json"); File.WriteAllText(path,"broken-primary"); File.WriteAllText(path+".bak","{\"FirstMonth\":\"2030-03\"}"); File.WriteAllText(path+".tmp","{\"FirstMonth\":\"2026-05\"}");
+  Require(Store.CalendarFirstMonth(now)==first && File.ReadAllText(path).Contains("2026-05") && File.ReadAllText(path+".bak").Contains("2030-03"),"跳过未来备份再恢复有效临时文件");
+  Reset(root,"calendar-missing-primary-future-backup"); path=Store.FilePath("calendar.json"); File.WriteAllText(path+".bak","{\"FirstMonth\":\"2030-03\"}");
+  Require(Store.CalendarFirstMonth(now)==window && !File.Exists(path),"仅有未来备份时不制造无效主件");
+ }
  public static void Run() { Run(null); }
  public static void Run(string temporaryRoot) {
   checks=0; fixture=0;
@@ -22,6 +172,9 @@ internal static class AccountStoreTests {
   string root=temporaryRoot??Path.Combine(Path.GetTempPath(),"fs-"+Guid.NewGuid().ToString("N").Substring(0,8));
   Directory.CreateDirectory(root);
   try {
+   CalendarTests(root);
+   CalendarReviewTests(root);
+   WindowSizeTests(root);
    Reset(root,"new"); var config=Store.Read(); Require(config.Accounts.Count==0,"首次启动为空账号列表");
    var account=new Account { Label="备注", ApiAccount="private-account", ApiSecret="dpapi-cipher", Enabled=true };
    Require(account.Id.Length==32 && account.Id!=new Account().Id,"账号使用独立随机 ID");
@@ -77,6 +230,23 @@ internal static class AccountStoreTests {
    using(var held=new FileStream(Settings,FileMode.Open,FileAccess.Read,FileShare.Read)) { try { Store.RemoveAccount(config,account); } catch(AccountRemovalException exception) { kept=!exception.AccountRemoved; } }
    Require(kept && config.Accounts.Count==1 && Store.Read().Accounts.Count==1,"删除保存失败保持原配置");
    Require(Store.SessionDir(new Account { ApiAccount=" Same-User " })==Store.SessionDir(new Account { ApiAccount="same-user" }),"同身份会话目录一致且不含账号明文");
+   Reset(root,"upgrade-session");
+   var oldOwner=new Account { ApiAccount="LegacyUser" };
+   var separateOwner=new Account { ApiAccount="legacyuser" };
+   string cacheRoot=Path.Combine(Store.DataDir,"api-data");
+   Directory.CreateDirectory(cacheRoot);
+   string oldCache=Path.Combine(cacheRoot,".credential.json");
+   string currentCache=Path.Combine(Store.SessionDir(oldOwner),".credential.json");
+   const string oldSession="{\"account\":\"LegacyUser\",\"token\":\"fixture\"}";
+   File.WriteAllText(oldCache,oldSession);
+   Store.PrepareSessionDir(separateOwner);
+   Require(!File.Exists(currentCache),"旧会话只迁移给大小写完全相同的账号");
+   Store.PrepareSessionDir(oldOwner);
+   Require(File.ReadAllText(currentCache)==oldSession && File.ReadAllText(oldCache)==oldSession,"同账号升级继承原登录状态并保留原件");
+   File.WriteAllText(currentCache,"new-session"); Store.PrepareSessionDir(oldOwner);
+   Require(File.ReadAllText(currentCache)=="new-session","账号已有会话不会被旧缓存覆盖");
+   File.Delete(currentCache); File.WriteAllText(oldCache,"{broken"); Store.PrepareSessionDir(oldOwner);
+   Require(!File.Exists(currentCache),"无法辨认的旧缓存不迁移");
    Reset(root,"delete-owned-legacy"); config=new Config(); account=new Account { ApiAccount="legacy-owner",Enabled=true }; config.Accounts.Add(account); Store.Save(config);
    string legacySession=Path.Combine(Store.DataDir,"api-data",".credential.json"); Directory.CreateDirectory(Path.GetDirectoryName(legacySession));
    File.WriteAllText(legacySession,"{\"account\":\"legacy-owner\",\"tgc\":\"private-old-session\"}");

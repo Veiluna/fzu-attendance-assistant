@@ -20,6 +20,7 @@ public class Config {
  public string SelectedId="", SkippedUpdateVersion="", UnattributedLegacySuccessDate="";
  public int WindowWidth,WindowHeight;
  public bool WindowMaximized;
+ public bool WindowSizeMigrated=true;
 }
 public class AccountRemovalException : IOException {
  public bool AccountRemoved { get; private set; }
@@ -29,14 +30,20 @@ internal static class Store {
  public static readonly string Dir=AppDomain.CurrentDomain.BaseDirectory;
  public static JavaScriptSerializer Json { get { return new JavaScriptSerializer(); } }
  static readonly Mutex Gate=new Mutex(false,@"Local\FzuAttendanceAssistant.AccountStore.v2");
+ static readonly string[] LegacyOnlySettings={
+  "Backend","ApiAccount","ApiSecret","Time","FixedPosition","Enabled","SuccessDate","LastState",
+  "ClientPath","EmulatorPath","EmulatorIndex","SessionPosition","OwnsMuMu","RestoreMuMuWindow",
+  "AutoCloseEmulator","ClosePending","ManualEmulator","EmulatorResumeAt"
+ };
  static string testRoot;
  static DateTime logDay=DateTime.MinValue, historyDay=DateTime.MinValue, historyRetryAt=DateTime.MinValue, cleanupRetryAt=DateTime.MinValue;
+ static DateTime calendarFirstMonth=DateTime.MinValue,calendarRetryAt=DateTime.MinValue;
  internal static Func<DateTime> Clock=null;
  public static string DataDir { get {
   string path=testRoot??(File.Exists(Path.Combine(Dir,"installed.flag"))?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FzuAttendanceAssistant"):Dir);
   Directory.CreateDirectory(path); return path;
  } }
- internal static void SetTestRoot(string root) { testRoot=root==null?null:Path.GetFullPath(root); logDay=historyDay=historyRetryAt=cleanupRetryAt=DateTime.MinValue; }
+ internal static void SetTestRoot(string root) { testRoot=root==null?null:Path.GetFullPath(root); logDay=historyDay=historyRetryAt=cleanupRetryAt=calendarFirstMonth=calendarRetryAt=DateTime.MinValue; }
  public static string FilePath(string name) { return Path.Combine(DataDir,name); }
  public static DateTime Now() { return Clock==null?DateTime.UtcNow.AddHours(8):Clock(); }
  static void Enter() { try { if(!Gate.WaitOne(10000)) throw new IOException("存储正忙，请稍后重试。"); } catch(AbandonedMutexException) {} }
@@ -65,16 +72,17 @@ internal static class Store {
  }
  static string Text(Dictionary<string,object> data,string key,string fallback) { object value; return data.TryGetValue(key,out value) && value is string?(string)value:fallback; }
  static bool Flag(Dictionary<string,object> data,string key) { object value; return data.TryGetValue(key,out value) && value is bool && (bool)value; }
- sealed class SettingsRead { internal Config Config; internal bool Legacy; }
+ sealed class SettingsRead { internal Config Config; internal bool Legacy; internal Dictionary<string,object> Fields; }
  static SettingsRead ParseSettings(string text) {
-  var data=Object(text); var result=new SettingsRead(); object values;
+  var data=Object(text); var result=new SettingsRead { Fields=data }; object values;
   if(data.TryGetValue("Accounts",out values)) {
    // Check IDs before deserialization: field initializers must never invent an ID
    // for a corrupt saved account, separating it from its existing history.
    var array=values as object[];
    if(array==null) throw new InvalidDataException("配置的账号列表无效。");
    foreach(var item in array) { var raw=item as Dictionary<string,object>; if(raw==null || !ValidId(Text(raw,"Id",null))) throw new InvalidDataException("账号缺少有效 ID。"); }
-   result.Config=Json.Deserialize<Config>(text); Validate(result.Config); return result;
+   result.Config=Json.Deserialize<Config>(text); Validate(result.Config);
+   result.Config.WindowSizeMigrated=Flag(data,"WindowSizeMigrated"); return result;
   }
   bool recognized=false;
   foreach(string key in new[] { "Backend","ApiAccount","ApiSecret","SuccessDate","Time","FixedPosition","SkippedUpdateVersion","WindowWidth","WindowHeight","WindowMaximized" }) if(data.ContainsKey(key)) recognized=true;
@@ -126,14 +134,123 @@ internal static class Store {
   WriteFlushed(temporary,text);
   if(File.Exists(path)) File.Replace(temporary,path,backup?path+".bak":null); else File.Move(temporary,path);
  }
+ static DateTime Month(DateTime day) { return new DateTime(day.Year,day.Month,1); }
+ static DateTime ParseCalendar(string text,DateTime current) {
+  DateTime month;
+  if(!DateTime.TryParseExact(Text(Object(text),"FirstMonth",null),"yyyy-MM",CultureInfo.InvariantCulture,DateTimeStyles.None,out month)) throw new InvalidDataException("日历起始月份无效。");
+  if(month>current) throw new InvalidDataException("日历起点晚于当前月份。");
+  return month;
+ }
+ static DateTime InferCalendarFirstMonth(DateTime now) {
+  DateTime first=Month(now); bool existing=false,dated=false,settingsFound=false,settingsValid=false;
+  // File creation time is only upgrade evidence. It cannot tell when a browser
+  // downloaded the application, and must never override an earlier local record.
+  foreach(string path in new[] { FilePath("settings.json"),FilePath("settings.json.bak"),FilePath("settings.json.tmp") }) {
+   if(!File.Exists(path)) continue; settingsFound=true; existing=true;
+   try {
+    var settings=ParseSettings(File.ReadAllText(path,Encoding.UTF8));
+    DateTime created=File.GetCreationTimeUtc(path).AddHours(8),legacy;
+    if(created.Year<1980 || created>now) throw new InvalidDataException("旧配置创建时间不可用。");
+    settingsValid=true; dated=true; if(Month(created)<first) first=Month(created);
+    if(TryDay(settings.Config.UnattributedLegacySuccessDate,out legacy) && legacy<=now && Month(legacy)<first) first=Month(legacy);
+   } catch(Exception) { /* A valid normal recovery candidate can still supply evidence. */ }
+  }
+  if(settingsFound && !settingsValid) throw new InvalidDataException("旧配置没有可靠的日期证据。");
+  string directory=Path.Combine(DataDir,"history");
+  if(Directory.Exists(directory)) {
+   var histories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(string path in Directory.GetFiles(directory,"*")) {
+    string name=Path.GetFileName(path); int separator=name.IndexOf('.');
+    if(separator<=0 || !ValidId(name.Substring(0,separator))) continue;
+    string suffix=name.Substring(separator);
+    if(suffix!=".json" && suffix!=".json.bak" && suffix!=".json.tmp") continue;
+    histories.Add(Path.Combine(directory,name.Substring(0,separator)+".json"));
+   }
+   foreach(string path in histories) {
+    existing=true; bool valid=false;
+    // Each logical ledger needs a readable primary or normal recovery candidate.
+    // Quarantined diagnostics are never active evidence, even if they parse.
+    foreach(string candidate in new[] { path,path+".bak",path+".tmp" }) {
+     if(!File.Exists(candidate)) continue;
+     try {
+      // Read directly: no pruning, restoration, reassignment or status changes.
+      var history=ParseHistory(File.ReadAllText(candidate,Encoding.UTF8)); valid=true;
+      foreach(string key in history.Keys) { DateTime day; if(TryDay(key,out day) && day<=now) { dated=true; if(Month(day)<first) first=Month(day); } }
+     } catch(Exception) { /* Other candidates for this same ledger may remain valid. */ }
+    }
+    if(!valid) throw new InvalidDataException("旧历史没有可靠的恢复候选。");
+   }
+  }
+  // Empty valid ledgers are harmless when another file supplies a date. Decide
+  // only after collecting all evidence so directory enumeration order cannot matter.
+  if(existing && !dated) throw new InvalidDataException("旧数据没有可推断起点的日期。");
+  return first;
+ }
+ public static DateTime CalendarFirstMonth(DateTime now) {
+  DateTime current=Month(now),earliest=Month(now.Year>4?now.AddYears(-4):DateTime.MinValue); bool entered=false;
+  try {
+   Enter(); entered=true;
+   if(calendarFirstMonth!=DateTime.MinValue) return calendarFirstMonth>current?earliest:(calendarFirstMonth<earliest?earliest:calendarFirstMonth);
+   if(now<calendarRetryAt) return earliest;
+   string path=FilePath("calendar.json"); bool found;
+   DateTime first=ReadRecoverable(path,delegate(string text) { return ParseCalendar(text,current); },out found);
+   if(!found) {
+    first=InferCalendarFirstMonth(now);
+    // A separate document prevents a stale account/settings snapshot from
+    // replacing the first-use month during an unrelated toggle or window save.
+    AtomicWrite(path,"{\"FirstMonth\":\""+first.ToString("yyyy-MM",CultureInfo.InvariantCulture)+"\"}",true);
+   }
+   if(first>current) throw new InvalidDataException("日历起点晚于当前月份。");
+   calendarFirstMonth=first;
+   return first<earliest?earliest:first;
+  } catch(Exception error) {
+   // Failure grants the full retained window, without inventing a new baseline
+   // or overwriting an unreadable file. Back off repeated UI refresh attempts.
+   calendarRetryAt=now.AddMinutes(1); Diagnostic("日历起始月份暂不可用，已保留四年浏览范围",error); return earliest;
+  } finally { if(entered) Gate.ReleaseMutex(); }
+ }
  public static Config Read() {
   Enter(); try {
-   bool found; var stored=ReadRecoverable(FilePath("settings.json"),ParseSettings,out found);
+   CalendarFirstMonth(Now());
+   string path=FilePath("settings.json"); bool found; var stored=ReadRecoverable(path,ParseSettings,out found);
    if(!found) { var empty=new Config(); RetryCleanup(empty,false); return empty; }
-   if(stored.Legacy) {
-    AtomicWrite(FilePath("settings.json"),Json.Serialize(stored.Config),true);
-   }
+   if(stored.Legacy || !stored.Config.WindowSizeMigrated) MigrateWindowSize(path,stored);
    RetryCleanup(stored.Config,false); return stored.Config;
+  } finally { Gate.ReleaseMutex(); }
+ }
+ static void MigrateWindowSize(string path,SettingsRead stored) {
+  Config config=stored.Config;
+  bool wasDefault=config.WindowWidth==1160 && config.WindowHeight==820;
+  if(wasDefault) { config.WindowWidth=0; config.WindowHeight=0; }
+  config.WindowSizeMigrated=true;
+  if(stored.Legacy) {
+   AtomicWrite(path,SerializeSettingsWithPreservedFields(Object(Json.Serialize(config)),stored),true);
+   return;
+  }
+  var fields=new Dictionary<string,object> { {"WindowSizeMigrated",true} };
+  if(wasDefault) { fields["WindowWidth"]=0; fields["WindowHeight"]=0; }
+  try { AtomicWrite(path,SerializeSettingsWithPreservedFields(fields,stored),true); }
+  catch(IOException error) { Diagnostic("窗口尺寸迁移暂未保存",error); }
+  catch(UnauthorizedAccessException error) { Diagnostic("窗口尺寸迁移暂未保存",error); }
+ }
+ static string SerializeSettingsWithPreservedFields(Dictionary<string,object> fields,SettingsRead stored) {
+  var replaced=new HashSet<string>(fields.Keys,StringComparer.OrdinalIgnoreCase);
+  if(stored.Legacy) replaced.UnionWith(LegacyOnlySettings);
+  foreach(var field in stored.Fields) if(!replaced.Contains(field.Key)) fields.Add(field.Key,field.Value);
+  return Json.Serialize(fields);
+ }
+ public static void SaveWindowGeometry(Config config) {
+  Enter(); try {
+   string path=FilePath("settings.json"); bool found;
+   var stored=ReadRecoverable(path,ParseSettings,out found);
+   if(!found) {
+    Validate(config); AtomicWrite(path,Json.Serialize(config),true);
+    return;
+   }
+   var fields=stored.Legacy?Object(Json.Serialize(stored.Config)):new Dictionary<string,object>();
+   fields["WindowWidth"]=config.WindowWidth; fields["WindowHeight"]=config.WindowHeight;
+   fields["WindowMaximized"]=config.WindowMaximized; fields["WindowSizeMigrated"]=config.WindowSizeMigrated;
+   AtomicWrite(path,SerializeSettingsWithPreservedFields(fields,stored),true);
   } finally { Gate.ReleaseMutex(); }
  }
  public static void Save(Config config) {
@@ -187,6 +304,29 @@ internal static class Store {
   string identity=account.ApiAccount.Trim().ToLowerInvariant(); byte[] hash;
   using(var sha=SHA256.Create()) hash=sha.ComputeHash(Encoding.UTF8.GetBytes(identity));
   return Path.Combine(DataDir,"api-data",BitConverter.ToString(hash).Replace("-","").ToLowerInvariant());
+ }
+ // 单账号版本使用 api-data 根目录，多账号版本只继承归属完全一致的缓存。
+ public static string PrepareSessionDir(Account account) {
+  string directory=SessionDir(account),target=Path.Combine(directory,".credential.json");
+  string legacy=Path.Combine(Path.GetDirectoryName(directory),".credential.json");
+  if(File.Exists(target) || !File.Exists(legacy)) return directory;
+  string content;
+  try {
+   content=File.ReadAllText(legacy,Encoding.UTF8);
+   if(Text(Object(content),"account",null)!=account.ApiAccount) return directory;
+  } catch(ArgumentException) { return directory; }
+    catch(InvalidOperationException) { return directory; }
+    catch(InvalidDataException) { return directory; }
+    catch(IOException) { return directory; }
+    catch(UnauthorizedAccessException) { return directory; }
+  Directory.CreateDirectory(directory);
+  string temporary=Path.Combine(directory,Path.GetRandomFileName());
+  try {
+   WriteFlushed(temporary,content);
+   try { File.Move(temporary,target); }
+   catch(IOException) { if(!File.Exists(target)) throw; }
+  } finally { if(File.Exists(temporary)) File.Delete(temporary); }
+  return directory;
  }
  // Cleanup contains hashes and random IDs only; credentials never enter its journal.
  public class CleanupTask { public string Id="", SessionHash="", LegacyOwnerHash=""; }

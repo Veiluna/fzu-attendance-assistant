@@ -1,5 +1,5 @@
-#ifndef AppVersion
-  #define AppVersion "1.1.1"
+﻿#ifndef AppVersion
+  #define AppVersion "1.2.2"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\dist\portable"
@@ -10,6 +10,8 @@
 #ifndef AppIdValue
   #define AppIdValue "FzuAttendanceAssistant"
 #endif
+#define StartupKey "Software\Microsoft\Windows\CurrentVersion\Run"
+#define StartupValue "FzuAttendanceAssistant"
 [Setup]
 AppId={#AppIdValue}
 AppName=晚点名助手
@@ -25,7 +27,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64os
 MinVersion=10.0.18362
 DisableWelcomePage=yes
-DisableDirPage=yes
+DisableDirPage=no
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 DisableReadyMemo=yes
@@ -48,8 +50,8 @@ SetupWindowTitle=晚点名助手安装程序
 WizardReady=准备安装
 WizardInstalling=正在安装
 WizardFinished=安装完成
-ReadyLabel1=点击“立即安装”即可完成安装，并创建桌面快捷方式。安装完成后，请打开助手添加账号并设置签到时间。
-ReadyLabel2a=助手在托盘等待，按每个账号的时间依次执行，并记录近四年的签到历史。
+ReadyLabel1=点击“立即安装”将按所选路径和选项安装。安装完成后，请打开助手添加账号并设置签到时间。
+ReadyLabel2a=首次安装默认开启开机启动，可在助手内关闭。助手在托盘等待，按每个账号的时间依次执行，并记录近四年的签到历史。
 ButtonInstall=立即安装(&I)
 ButtonCancel=取消(&C)
 ButtonFinish=完成(&F)
@@ -59,8 +61,8 @@ InstallingLabel=正在安装晚点名助手，请稍候…
 SetupAppRunningError=请先从托盘退出晚点名助手，然后重试安装。
 UninstallAppRunningError=请先从托盘退出晚点名助手，然后重试卸载。
 [Tasks]
-Name: desktopicon; Description: "创建桌面快捷方式"; Flags: checkedonce
-Name: startup; Description: "登录 Windows 后自动运行助手"; Flags: checkedonce
+Name: desktopicon; Description: "创建桌面快捷方式"
+Name: startmenuicon; Description: "创建开始菜单快捷方式"
 [Files]
 Source: "{#PayloadDir}\api\lib\api.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
 Source: "{#PayloadDir}\api\lib\auth-chain.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
@@ -84,28 +86,57 @@ Source: "{#PayloadDir}\使用说明.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "installed.flag"; DestDir: "{app}"; Flags: ignoreversion; Check: not FileExists(ExpandConstant('{app}\settings.json'))
 #ifndef IsolatedTest
 [Icons]
-Name: "{group}\晚点名助手"; Filename: "{app}\晚点名助手.exe"; IconFilename: "{app}\assets\app.ico"
-Name: "{group}\卸载晚点名助手"; Filename: "{uninstallexe}"
+Name: "{group}\晚点名助手"; Filename: "{app}\晚点名助手.exe"; IconFilename: "{app}\assets\app.ico"; Tasks: startmenuicon
+Name: "{group}\卸载晚点名助手"; Filename: "{uninstallexe}"; Tasks: startmenuicon
 Name: "{userdesktop}\晚点名助手"; Filename: "{app}\晚点名助手.exe"; IconFilename: "{app}\assets\app.ico"; Tasks: desktopicon
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FzuAttendanceAssistant"; ValueData: """{app}\晚点名助手.exe"" --background"; Tasks: startup
+Root: HKCU; Subkey: "{#StartupKey}"; ValueType: string; ValueName: "{#StartupValue}"; ValueData: """{app}\晚点名助手.exe"" --background"; Flags: createvalueifdoesntexist; Check: IsFirstInstallation
+Root: HKCU; Subkey: "{#StartupKey}"; ValueType: string; ValueName: "{#StartupValue}"; ValueData: """{app}\晚点名助手.exe"" --background"; Check: ShouldMoveStartup
 #endif
 [Run]
 Filename: "{app}\晚点名助手.exe"; Description: "打开晚点名助手进行首次配置"; Flags: postinstall nowait skipifsilent
 [Code]
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := PageID = wpSelectTasks;
-end;
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+#ifndef IsolatedTest
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdValue}_is1';
 var
-  StartupCommand: String;
-  InstalledCommand: String;
+  HasPreviousInstallation: Boolean;
+  PreviousAppPath: String;
+
+procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurUninstallStep = usUninstall then begin
-    InstalledCommand := '"' + ExpandConstant('{app}\晚点名助手.exe') + '" --background';
-    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'FzuAttendanceAssistant', StartupCommand) then
-      if CompareText(StartupCommand, InstalledCommand) = 0 then
-        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'FzuAttendanceAssistant');
+  if CurStep = ssInstall then begin
+    HasPreviousInstallation := RegKeyExists(HKCU, UninstallKey);
+    if HasPreviousInstallation then
+      RegQueryStringValue(HKCU, UninstallKey, 'Inno Setup: App Path', PreviousAppPath);
   end;
 end;
+
+function IsFirstInstallation: Boolean;
+begin
+  Result := not HasPreviousInstallation;
+end;
+
+function StartupPointsTo(Directory: String): Boolean;
+var
+  StartupCommand: String;
+begin
+  Result := False;
+  if RegQueryStringValue(HKCU, '{#StartupKey}', '{#StartupValue}', StartupCommand) then
+    Result := CompareText(StartupCommand, '"' + AddBackslash(Directory) + '晚点名助手.exe" --background') = 0;
+end;
+
+function ShouldMoveStartup: Boolean;
+begin
+  Result := (PreviousAppPath <> '') and
+    (CompareText(AddBackslash(PreviousAppPath), AddBackslash(ExpandConstant('{app}'))) <> 0) and
+    StartupPointsTo(PreviousAppPath);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    if StartupPointsTo(ExpandConstant('{app}')) then
+      RegDeleteValue(HKCU, '{#StartupKey}', '{#StartupValue}');
+end;
+#endif

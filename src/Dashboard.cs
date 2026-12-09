@@ -15,7 +15,8 @@ internal class Dashboard : Window {
  readonly Config config;
  public readonly UserControl Root;
  public Action<Account> CheckRequested,ProbeRequested;
- public Action Saved,UpdateRequested,UpdateSourceChanged;
+ public Action<Account> AccountSaved;
+ public Action UpdateRequested,UpdateSourceChanged;
  public Func<bool> IsBusy,ReadStartup;
  public Action<bool> WriteStartup;
  internal Action<Config> Persist=Store.Save;
@@ -24,22 +25,49 @@ internal class Dashboard : Window {
  internal Func<string,MessageBoxButton,MessageBoxResult> Ask;
  bool loading,newAccount,dirty;
  string editingId;
- DateTime month;DateTime logDay;
+ DateTime month,logDay,calendarDay;
+ string selectedLogDate;
+ bool showingPassword;
+ readonly System.Windows.Threading.DispatcherTimer dayTimer=new System.Windows.Threading.DispatcherTimer();
  public T Find<T>(string name) where T:class{return Root.FindName(name) as T;}
  Account Selected {get{return config.Accounts.FirstOrDefault(a=>a.Id==editingId);}}
  static readonly CultureInfo Culture=CultureInfo.GetCultureInfo("zh-CN");
  public Dashboard(Config value){
   config=value;if(config.Accounts==null)config.Accounts=new List<Account>();
   using(var stream=typeof(Dashboard).Assembly.GetManifestResourceStream("FzuAttendance.Ui.xaml")){Root=(UserControl)XamlReader.Load(stream);}
-  Content=Root;Title="晚点名助手";MinWidth=920;MinHeight=690;Width=config.WindowWidth>=920?config.WindowWidth:1160;Height=config.WindowHeight>=690?config.WindowHeight:820;
+  Content=Root;Title="晚点名助手";
+  MinWidth=740;MinHeight=600;
+  Width=config.WindowWidth>=MinWidth?config.WindowWidth:840;
+  Height=config.WindowHeight>=MinHeight?config.WindowHeight:650;
   WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=Brushes.White;if(config.WindowMaximized)WindowState=WindowState.Maximized;
+  var feedback=Find<TextBlock>("Feedback");
+  var feedbackTip=(ToolTip)feedback.ToolTip;
+  feedbackTip.PlacementTarget=feedback;
+  feedback.GotKeyboardFocus+=delegate{feedbackTip.IsOpen=true;};
+  feedback.LostKeyboardFocus+=delegate{feedbackTip.IsOpen=false;};
   Ask=Confirm;month=new DateTime(Store.Now().Year,Store.Now().Month,1);
-  Find<ComboBox>("HourPicker").ItemsSource=new[]{"21","22","23"};Find<ComboBox>("MinutePicker").ItemsSource=Enumerable.Range(0,60).Select(n=>n.ToString("00")).ToArray();
   Find<ListBox>("AccountsList").SelectionChanged+=delegate{SelectFromList();};
-  foreach(string name in new[]{"AccountLabel","LoginAccount","Longitude","Latitude"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
-  Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{MarkDirty();};
+  foreach(string name in new[]{"AccountLabel","LoginAccount","Longitude","Latitude","HourPicker","MinutePicker"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
+  Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{
+   if(loading)return;
+   RefreshPasswordMask();
+   MarkDirty();
+  };
+  Find<TextBox>("RevealedPassword").TextChanged+=delegate{
+   if(loading||!showingPassword)return;
+   loading=true;
+   Find<PasswordBox>("LoginPassword").Password=Find<TextBox>("RevealedPassword").Text;
+   loading=false;
+   RefreshPasswordMask();
+   MarkDirty();
+  };
+  Hook("TogglePassword",TogglePassword);
+  Find<TabControl>("MainTabs").SelectionChanged+=delegate(object sender,SelectionChangedEventArgs e){
+   if(e.Source==Find<TabControl>("MainTabs")&&Find<TabControl>("MainTabs").SelectedIndex!=1)HidePassword();
+  };
+  Deactivated+=delegate{HidePassword();};
   Find<CheckBox>("AutoEnabled").Click+=delegate{MarkDirty();};
-  Find<ComboBox>("HourPicker").SelectionChanged+=delegate{MarkDirty();};Find<ComboBox>("MinutePicker").SelectionChanged+=delegate{MarkDirty();};
+
   Hook("AddAccount",AddAccount);Hook("SaveAccount",delegate{SaveAccount();});Hook("DiscardEdits",DiscardEdits);Hook("RemoveAccount",RemoveAccount);
   Hook("CheckNow",delegate{Request(CheckRequested);});Hook("Probe",delegate{Request(ProbeRequested);});
   Hook("PreviousMonth",delegate{ChangeMonth(-1);});Hook("NextMonth",delegate{ChangeMonth(1);});Hook("TodayMonth",delegate{month=new DateTime(Store.Now().Year,Store.Now().Month,1);RefreshCalendar();});
@@ -49,16 +77,134 @@ internal class Dashboard : Window {
   LoadUpdateSource();
   Hook("CheckUpdate",delegate{if(UpdateRequested!=null)UpdateRequested();});
   Hook("DefaultPosition",delegate{string[] p=Account.DefaultPosition.Split(',');Find<TextBox>("Longitude").Text=p[0];Find<TextBox>("Latitude").Text=p[1];});
-  Hook("RefreshLogs",delegate{PopulateLogDates();});Find<ComboBox>("LogDate").SelectionChanged+=delegate{if(!loading)LoadLogs();};
-  Find<ComboBox>("MonthJump").SelectionChanged+=delegate{if(!loading&&Find<ComboBox>("MonthJump").SelectedItem!=null){DateTime chosen;if(DateTime.TryParseExact((string)Find<ComboBox>("MonthJump").SelectedItem,"yyyy-MM",CultureInfo.InvariantCulture,DateTimeStyles.None,out chosen)){month=chosen;RefreshCalendar();}}};
+  Hook("RefreshLogs",PopulateLogDates);
+  Hook("YearPicker",delegate{ToggleCalendarPanel("YearPanel");});Hook("MonthPicker",delegate{ToggleCalendarPanel("MonthPanel");});
   Find<CheckBox>("StartupToggle").Click+=delegate{
    bool wanted=Find<CheckBox>("StartupToggle").IsChecked==true;
    try{if(WriteStartup==null)throw new InvalidOperationException();WriteStartup(wanted);RefreshStatus(wanted?"已启用开机启动。":"已关闭开机启动。");}
    catch{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();RefreshStatus("开机启动设置未完成，请检查系统权限后重试。");}
   };
-  Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();};
+  dayTimer.Interval=TimeSpan.FromSeconds(30);dayTimer.Tick+=delegate{if(Store.Now().Date!=calendarDay)RefreshCalendar();};
+  Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();dayTimer.Start();};Closed+=delegate{dayTimer.Stop();HidePassword();};
   Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!AllowLeave())e.Cancel=true;};
   RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，设置仅保存在本机。":"已载入当前账号的设置与本地签到记录。");PopulateLogDates();
+ }
+ bool HasSavedPassword {get{return Selected!=null&&!String.IsNullOrEmpty(Selected.ApiSecret);}}
+ void RefreshPasswordMask(){
+  bool empty=Find<PasswordBox>("LoginPassword").Password.Length==0;
+  Find<TextBlock>("SavedPasswordMask").Visibility=!showingPassword&&empty&&HasSavedPassword
+   ?Visibility.Visible:Visibility.Collapsed;
+  Find<TextBlock>("PasswordHint").Text=!HasSavedPassword
+   ?"输入密码后加密保存在本机。"
+   :empty?"密码已保存；留空保存会保留原密码，不会删除。点击右侧眼睛查看。"
+   :"新密码尚未保存；保存后替换，清空后保存仍保留原密码。";
+ }
+ void SetPasswordEyeName(string text){
+  var button=Find<Button>("TogglePassword");
+  System.Windows.Automation.AutomationProperties.SetName(button,text);
+  button.ToolTip=text;
+ }
+ void HidePassword(){
+  showingPassword=false;
+  bool before=loading;
+  loading=true;
+  var plain=Find<TextBox>("RevealedPassword");
+  plain.Clear();
+  loading=before;
+  plain.Visibility=Visibility.Collapsed;
+  Find<PasswordBox>("LoginPassword").Visibility=Visibility.Visible;
+  SetPasswordEyeName("显示密码");
+  RefreshPasswordMask();
+ }
+ void TogglePassword(){
+  if(showingPassword){HidePassword();return;}
+  string value=Find<PasswordBox>("LoginPassword").Password;
+  if(value.Length==0&&HasSavedPassword){
+   try{value=ApiBackend.Password(Selected);}
+   catch{RefreshStatus("已保存密码暂时无法显示，请重新填写后保存。");return;}
+  }
+  bool before=loading;
+  loading=true;
+  var plain=Find<TextBox>("RevealedPassword");
+  plain.Text=value;
+  loading=before;
+  showingPassword=true;
+  Find<PasswordBox>("LoginPassword").Visibility=Visibility.Collapsed;
+  Find<TextBlock>("SavedPasswordMask").Visibility=Visibility.Collapsed;
+  plain.Visibility=Visibility.Visible;
+  SetPasswordEyeName("隐藏密码");
+ }
+ void CloseCalendarPanels(){
+  Find<Border>("YearPanel").Visibility=Visibility.Collapsed;
+  Find<Border>("MonthPanel").Visibility=Visibility.Collapsed;
+ }
+ void ToggleCalendarPanel(string name){
+  var panel=Find<Border>(name);
+  bool open=panel.Visibility!=Visibility.Visible;
+  CloseCalendarPanels();
+  panel.Visibility=open?Visibility.Visible:Visibility.Collapsed;
+ }
+ void ChooseMonth(DateTime selected){
+  DateTime now=Store.Now(),first=CalendarStart(now),last=new DateTime(now.Year,now.Month,1);
+  month=selected<first?first:selected>last?last:selected;
+  CloseCalendarPanels();
+  RefreshCalendar();
+ }
+ void RefreshMonthChoices(DateTime first,DateTime last){
+  var yearPicker=Find<Button>("YearPicker");
+  var monthPicker=Find<Button>("MonthPicker");
+  yearPicker.Content=month.Year.ToString(CultureInfo.InvariantCulture)+"年";
+  monthPicker.Content=month.Month.ToString(CultureInfo.InvariantCulture)+"月";
+  string current=month.ToString("yyyy年M月",CultureInfo.InvariantCulture);
+  System.Windows.Automation.AutomationProperties.SetName(yearPicker,"选择年份，当前"+current);
+  System.Windows.Automation.AutomationProperties.SetName(monthPicker,"选择月份，当前"+current);
+  RefreshYearOptions(first.Year,last.Year);
+  RefreshMonthOptions(first,last);
+ }
+ void RefreshYearOptions(int first,int last){
+  var years=Find<System.Windows.Controls.Primitives.UniformGrid>("YearOptions");
+  years.Children.Clear();
+  for(int year=first;year<=last;year++){
+   int chosen=year;
+   var button=new Button{
+    Content=year.ToString(CultureInfo.InvariantCulture)+"年",
+    Padding=new Thickness(8),Margin=new Thickness(3),
+    BorderThickness=new Thickness(year==month.Year?2:1)
+   };
+   button.Click+=delegate{ChooseMonth(new DateTime(chosen,month.Month,1));};
+   years.Children.Add(button);
+  }
+ }
+ void RefreshMonthOptions(DateTime first,DateTime last){
+  var months=Find<System.Windows.Controls.Primitives.UniformGrid>("MonthOptions");
+  months.Children.Clear();
+  for(int number=1;number<=12;number++){
+   int chosen=number;
+   DateTime target=new DateTime(month.Year,number,1);
+   var button=new Button{
+    Content=number.ToString(CultureInfo.InvariantCulture)+"月",
+    Padding=new Thickness(8),Margin=new Thickness(3),
+    IsEnabled=target>=first&&target<=last,
+    BorderThickness=new Thickness(number==month.Month?2:1)
+   };
+   button.Click+=delegate{ChooseMonth(new DateTime(month.Year,chosen,1));};
+   months.Children.Add(button);
+  }
+ }
+ void RefreshAccountBadges(DateTime now){
+  foreach(ListBoxItem item in Find<ListBox>("AccountsList").Items){
+   var account=config.Accounts.FirstOrDefault(value=>value.Id==(string)item.Tag);
+   bool success=false;
+   if(account!=null)try{
+    string state;
+    var history=ReadHistory(account);
+    success=history!=null&&history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state)&&state=="success";
+   }catch{}
+   var row=item.Content as Grid;
+   if(row==null)continue;
+   foreach(var badge in row.Children.OfType<TextBlock>().Where(block=>Convert.ToString(block.Tag)=="SuccessBadge"))
+    badge.Visibility=success?Visibility.Visible:Visibility.Collapsed;
+  }
  }
  void LoadUpdateSource(){Find<TextBox>("UpdateSourceInput").Text=config.UpdateSource;Find<TextBlock>("CurrentUpdateSource").Text="当前来源："+config.UpdateSource;RefreshUpdateSourceState();}
  void RefreshUpdateSourceState(){
@@ -76,8 +222,7 @@ internal class Dashboard : Window {
   RefreshStatus("更新来源已保存："+source+"。仅安装你信任的仓库发布的安装包。");return true;
  }
  bool ReadStartupSafe(){try{return ReadStartup!=null&&ReadStartup();}catch{return false;}}
- internal bool PrepareExit(){return AllowLeave();}
- void NotifySaved(){try{if(Saved!=null)Saved();}catch{RefreshStatus("设置已保存；刷新运行计划未完成，请重新打开窗口。");}}
+ internal bool PrepareExit(){bool allowed=AllowLeave();if(allowed)HidePassword();return allowed;}
  MessageBoxResult Confirm(string text,MessageBoxButton buttons){var fallback=buttons==MessageBoxButton.YesNo?MessageBoxResult.No:MessageBoxResult.Cancel;return IsVisible?MessageBox.Show(this,text,"晚点名助手",buttons,MessageBoxImage.Warning,fallback):MessageBox.Show(text,"晚点名助手",buttons,MessageBoxImage.Warning,fallback);}
  void Hook(string name,Action action){Find<Button>(name).Click+=delegate{action();};}
  bool Busy(){if(IsBusy!=null&&IsBusy()){RefreshStatus("正在处理签到，请等待本次操作结束后再修改账号。");return true;}return false;}
@@ -85,29 +230,45 @@ internal class Dashboard : Window {
  Config Snapshot(){return Store.Json.Deserialize<Config>(Store.Json.Serialize(config));}
  void RebuildList(string selected){
   loading=true;var list=Find<ListBox>("AccountsList");list.Items.Clear();
-  for(int i=0;i<config.Accounts.Count;i++){var account=config.Accounts[i];list.Items.Add(new ListBoxItem{Content=String.IsNullOrWhiteSpace(account.Label)?"账号 "+(i+1):account.Label,Tag=account.Id,Padding=new Thickness(12,12,12,12)});}
+  for(int i=0;i<config.Accounts.Count;i++)list.Items.Add(AccountListItem(config.Accounts[i],i));
   var chosen=config.Accounts.FirstOrDefault(a=>a.Id==selected)??config.Accounts.FirstOrDefault();
   if(chosen!=null)list.SelectedIndex=config.Accounts.IndexOf(chosen);loading=false;LoadEditor(chosen);
+ }
+ ListBoxItem AccountListItem(Account account,int index){
+  var row=new Grid();
+  row.ColumnDefinitions.Add(new ColumnDefinition());
+  row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+  row.Children.Add(new TextBlock{
+   Text=String.IsNullOrWhiteSpace(account.Label)?"账号 "+(index+1):account.Label,
+   TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center
+  });
+  var badge=new TextBlock{
+   Text="✓",Tag="SuccessBadge",Visibility=Visibility.Collapsed,
+   Foreground=new SolidColorBrush(Color.FromRgb(127,223,166)),
+   FontSize=18,Margin=new Thickness(8,0,0,0)
+  };
+  Grid.SetColumn(badge,1);
+  row.Children.Add(badge);
+  return new ListBoxItem{Content=row,Tag=account.Id,Padding=new Thickness(12,12,12,12)};
  }
  void RestoreSelection(){loading=true;var list=Find<ListBox>("AccountsList");list.SelectedIndex=-1;foreach(ListBoxItem item in list.Items)if((string)item.Tag==editingId){list.SelectedItem=item;break;}loading=false;}
  void SelectFromList(){
   if(loading)return;var item=Find<ListBox>("AccountsList").SelectedItem as ListBoxItem;if(item==null)return;string id=(string)item.Tag;
   if(id==editingId&&!newAccount)return;if(Busy()||!AllowLeave()){RestoreSelection();return;}
-  try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);NotifySaved();}
+  try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);}
   catch{RestoreSelection();RefreshStatus("切换账号未保存，仍停留在原账号，请重试。");}
  }
  void LoadEditor(Account account){
-  loading=true;newAccount=account==null;editingId=account==null?null:account.Id;
+  HidePassword();loading=true;newAccount=account==null;editingId=account==null?null:account.Id;
   Find<TextBox>("AccountLabel").Text=account==null?"":account.Label;
   Find<TextBox>("LoginAccount").Text=account==null?"":account.ApiAccount;Find<PasswordBox>("LoginPassword").Clear();
-  string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<ComboBox>("HourPicker").SelectedItem=t.Length==2?t[0]:"21";Find<ComboBox>("MinutePicker").SelectedItem=t.Length==2?t[1]:"05";
+  string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<TextBox>("HourPicker").Text=t.Length==2?t[0]:"21";Find<TextBox>("MinutePicker").Text=t.Length==2?t[1]:"05";
   Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
   Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
   Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"账号设置";
-  Find<TextBlock>("PasswordHint").Text=account==null?"输入密码后加密保存在本机。":"留空保留已保存的密码；填写后替换。";
   Find<TextBlock>("CurrentAccount").Text=account==null?"尚未选择账号":String.IsNullOrWhiteSpace(account.Label)?"当前账号":account.Label;
   Find<Button>("RemoveAccount").IsEnabled=account!=null;Find<Button>("CheckNow").IsEnabled=account!=null;Find<Button>("Probe").IsEnabled=account!=null;
-  dirty=false;Find<TextBlock>("EditState").Text="";loading=false;RefreshCalendar();
+  dirty=false;Find<TextBlock>("EditState").Text="";loading=false;RefreshPasswordMask();RefreshCalendar();
  }
  bool SameEditor(Account account,string id,bool adding){return editingId==id&&newAccount==adding&&Object.ReferenceEquals(Selected,account)&&(account==null||config.Accounts.Any(a=>Object.ReferenceEquals(a,account)&&a.Id==id));}
  void DiscardEdits(){
@@ -127,18 +288,23 @@ internal class Dashboard : Window {
   if(label.Length==0||label.Length>80||login.Length==0||login.Length>120){RefreshStatus("请填写账号名称（1–80字）和登录账号（1–120字）。");return false;}
   var original=Selected;if(!newAccount&&(original==null||!String.Equals(original.ApiAccount,login,StringComparison.Ordinal))){RefreshStatus("登录账号不能在原账号上更换。请新增独立账号，以免混用历史和登录会话。");return false;}
   if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从左侧选择并编辑。");return false;}
-  string hour=Find<ComboBox>("HourPicker").SelectedItem as string,minute=Find<ComboBox>("MinutePicker").SelectedItem as string;int h,m;
-  if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请选择 21:00–23:59 内的签到时间。");return false;}
+  string hour=Find<TextBox>("HourPicker").Text.Trim(),minute=Find<TextBox>("MinutePicker").Text.Trim();int h,m;
+  if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请输入 21:00–23:59 内的签到时间。");return false;}
   string lng=Find<TextBox>("Longitude").Text.Trim(),lat=Find<TextBox>("Latitude").Text.Trim();double x,y;
   if(!Double.TryParse(lng,NumberStyles.Float,CultureInfo.InvariantCulture,out x)||!Double.TryParse(lat,NumberStyles.Float,CultureInfo.InvariantCulture,out y)||Double.IsNaN(x)||Double.IsNaN(y)||Double.IsInfinity(x)||Double.IsInfinity(y)||x < -180||x>180||y < -90||y>90){RefreshStatus("请填写有效位置：经度 −180 至 180，纬度 −90 至 90。");return false;}
   var password=Find<PasswordBox>("LoginPassword");if((newAccount||String.IsNullOrEmpty(original.ApiSecret))&&password.Password.Length==0){RefreshStatus("请填写登录密码。");return false;}
   try{
    Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
    updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
-   updated.Time=hour+":"+minute;updated.FixedPosition=x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
+   updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.FixedPosition=x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
    var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
+   bool scheduleChanged=original==null||original.Time!=updated.Time||original.Enabled!=updated.Enabled||original.ApiSecret!=updated.ApiSecret;
    if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;}
-   config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);NotifySaved();RefreshStatus("账号设置已保存，密码已加密保存在本机。");return true;
+   config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);RefreshStatus("账号设置已保存，密码已加密保存在本机。");
+   if(scheduleChanged&&AccountSaved!=null) {
+    try{AccountSaved(updated);}catch{RefreshStatus("账号设置已保存，刷新签到计划失败。");}
+   }
+   return true;
   }catch{RefreshStatus("账号设置保存失败，原配置仍保留。请检查存储空间和权限后重试。");return false;}
  }
  void RemoveAccount(){
@@ -147,46 +313,92 @@ internal class Dashboard : Window {
   // 模态确认会处理计时器消息；返回后在同一 dispatcher 调用栈内重新核实，再同步移除。
   if(Busy())return;
   if(!SameEditor(account,id,false)||config.SelectedId!=id){RefreshStatus("账号选择已变化，本次未移除，请重新选择账号后操作。");return;}
-  try{Remove(config,account);RebuildList(config.SelectedId);NotifySaved();RefreshStatus("账号及其本地凭据、登录会话和历史已移除。");}
-  catch{bool gone=!config.Accounts.Any(a=>a.Id==account.Id);if(gone){RebuildList(config.SelectedId);NotifySaved();RefreshStatus("账号已移除；部分本地残留数据清理未完成，请检查文件权限。");}else RefreshStatus("移除失败，账号与原设置仍保留，请重试。");}
+  try{Remove(config,account);RebuildList(config.SelectedId);RefreshStatus("账号及其本地凭据、登录会话和历史已移除。");}
+  catch{bool gone=!config.Accounts.Any(a=>a.Id==account.Id);if(gone){RebuildList(config.SelectedId);RefreshStatus("账号已移除；部分本地残留数据清理未完成，请检查文件权限。");}else RefreshStatus("移除失败，账号与原设置仍保留，请重试。");}
  }
- void Request(Action<Account> action){if(Busy())return;if(dirty){RefreshStatus("请先保存或放弃当前修改，再检查连接或签到。");return;}var account=Selected;if(account==null){RefreshStatus("请先新增并保存账号。");return;}if(action!=null)action(account);}
- public void RefreshStatus(string message){if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(delegate{RefreshStatus(message);}));return;}Find<TextBlock>("Feedback").Text=SafeLog(message??"");RefreshCalendar();}
- public static DateTime CalendarStart(DateTime now){return new DateTime(now.Year,now.Month,1).AddYears(-4);}
+ void Request(Action<Account> action){if(dirty){RefreshStatus("请先保存或放弃当前修改，再检查连接或签到。");return;}var account=Selected;if(account==null){RefreshStatus("请先新增并保存账号。");return;}if(action!=null)action(account);}
+ public void RefreshStatus(string message){
+  if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(delegate{RefreshStatus(message);}));return;}
+  var feedback=Find<TextBlock>("Feedback");
+  string text=SafeLog(message);
+  feedback.Text=Regex.Replace(text,@"[\r\n\u0085\u2028\u2029]+"," ");
+  ((ToolTip)feedback.ToolTip).Content=text;
+  System.Windows.Automation.AutomationProperties.SetName(feedback,text);
+  RefreshCalendar();
+ }
+ public static DateTime CalendarStart(DateTime now){return Store.CalendarFirstMonth(now);}
  void ChangeMonth(int step){DateTime target=month.AddMonths(step),now=Store.Now();if(target>=CalendarStart(now)&&target<=new DateTime(now.Year,now.Month,1)){month=target;RefreshCalendar();}}
- static string StateText(string state){if(state=="success")return "成功";if(state=="pending")return "处理中";if(state=="failed")return "失败";return state==null?"无记录":"未识别状态";}
- static string StateColor(string state){return state=="success"?"#DCF3E7":state=="pending"?"#FFF0C8":state=="failed"?"#FBE4E3":state==null?"#F4F6F9":"#E8E2F4";}
+ static string StateText(string state){if(state=="success")return "成功";if(state=="failed")return "失败";if(state=="pending")return "无结果记录";return state==null?"无记录":"未识别状态";}
+ static string StateColor(string state){return state=="success"?"#E5F5EA":state=="failed"?"#FBEAEA":"#F4F6F9";}
  public void RefreshCalendar(){
   if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(RefreshCalendar));return;}
-  var now=Store.Now();if(logDay!=now.Date)PopulateLogDates();var end=new DateTime(now.Year,now.Month,1);if(month>end)month=end;if(month<CalendarStart(now))month=CalendarStart(now);
-  bool wasLoading=loading;loading=true;var jump=Find<ComboBox>("MonthJump");string[] months=Enumerable.Range(0,49).Select(i=>end.AddMonths(-i).ToString("yyyy-MM",CultureInfo.InvariantCulture)).ToArray();if(jump.Items.Count!=49||!String.Equals(jump.Items[0] as string,months[0],StringComparison.Ordinal))jump.ItemsSource=months;jump.SelectedItem=month.ToString("yyyy-MM",CultureInfo.InvariantCulture);loading=wasLoading;
-  Find<TextBlock>("MonthTitle").Text=month.ToString("yyyy年 M月",Culture);Find<TextBlock>("CalendarRange").Text=CalendarStart(now).ToString("yyyy.MM",CultureInfo.InvariantCulture)+" — "+end.ToString("yyyy.MM",CultureInfo.InvariantCulture)+" · 当前账号的本地记录";
-  Find<Button>("PreviousMonth").IsEnabled=month>CalendarStart(now);Find<Button>("NextMonth").IsEnabled=month<end;
+  var now=Store.Now();calendarDay=now.Date;if(logDay!=now.Date)PopulateLogDates();var end=new DateTime(now.Year,now.Month,1);var first=CalendarStart(now);if(month>end)month=end;if(month<first)month=first;RefreshMonthChoices(first,end);RefreshAccountBadges(now);
+  Find<Button>("PreviousMonth").IsEnabled=month>first;Find<Button>("NextMonth").IsEnabled=month<end;
   Dictionary<string,string> history=new Dictionary<string,string>();bool unreadable=false;var account=Selected;
   if(account!=null)try{history=ReadHistory(account)??new Dictionary<string,string>();}catch{unreadable=true;}
   var grid=Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid");grid.Children.Clear();int offset=((int)month.DayOfWeek+6)%7;
-  int cells=((offset+DateTime.DaysInMonth(month.Year,month.Month)+6)/7)*7;grid.Rows=cells/7;
+  int cells=((offset+DateTime.DaysInMonth(month.Year,month.Month)+6)/7)*7;grid.Rows=cells/7;grid.Height=grid.Rows*40;
   for(int i=0;i<cells;i++){
-   DateTime date=month.AddDays(i-offset);string state=null;history.TryGetValue(date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state);bool inMonth=date.Month==month.Month;
-   var stack=new StackPanel();stack.Children.Add(new TextBlock{Text=date.Day.ToString(),FontSize=17,FontWeight=date.Date==now.Date?FontWeights.Bold:FontWeights.Normal});
-   string status=account==null?"未选账号":unreadable?"读取失败":date.Date>now.Date&&state==null?"未到日期":StateText(state);stack.Children.Add(new TextBlock{Text=status,FontSize=11,Margin=new Thickness(0,3,0,0),TextWrapping=TextWrapping.Wrap});
-   var cell=new Border{Child=stack,Padding=new Thickness(9,4,7,4),Margin=new Thickness(2),MinHeight=44,CornerRadius=new CornerRadius(8),Opacity=inMonth?1:0.38,Background=(Brush)new BrushConverter().ConvertFromString(unreadable?"#F4F6F9":StateColor(state)),BorderBrush=date.Date==now.Date?new SolidColorBrush(Color.FromRgb(43,86,151)):Brushes.Transparent,BorderThickness=new Thickness(date.Date==now.Date?2:0)};
+   DateTime date=month.AddDays(i-offset);string state=null;history.TryGetValue(date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state);
+   bool isToday=date.Date==now.Date;
+   string status=account==null?"未选账号":unreadable?"读取失败":date.Date>now.Date&&state==null?"未到日期":StateText(state);string visibleState=unreadable?null:state;
+   var cell=new Border{
+    Child=new TextBlock{
+     Text=date.Day.ToString(CultureInfo.InvariantCulture),FontSize=16,
+     FontWeight=isToday?FontWeights.Bold:FontWeights.Normal,
+     HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center
+    },
+    CornerRadius=new CornerRadius(isToday?6:8),BorderThickness=new Thickness(1),
+    Background=(Brush)new BrushConverter().ConvertFromString(StateColor(visibleState)),
+    BorderBrush=(Brush)new BrushConverter().ConvertFromString(visibleState=="success"?"#66A67D":visibleState=="failed"?"#CF7774":"#DFE5ED")
+   };
+   if(isToday)cell=new Border{
+    Child=cell,Background=Brushes.White,BorderBrush=new SolidColorBrush(Color.FromRgb(35,104,199)),
+    BorderThickness=new Thickness(2),Padding=new Thickness(1),CornerRadius=new CornerRadius(9)
+   };
+   cell.Width=36;cell.Height=36;cell.Margin=new Thickness(2);
+   if(!isToday&&date.Month!=month.Month)cell.Opacity=0.35;
    System.Windows.Automation.AutomationProperties.SetName(cell,date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" "+status);cell.ToolTip=date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" · "+status;grid.Children.Add(cell);
   }
   string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);Find<TextBlock>("TodayState").Text=account==null?"先新增一个账号":unreadable?"记录读取失败":"今日 · "+StateText(today);
   Find<TextBlock>("PlanState").Text=account==null?"账号设置相互独立":(account.Enabled?"自动签到 · ":"自动签到已暂停 · ")+account.Time;
  }
  void PopulateLogDates(){
-  bool previous=loading;loading=true;var combo=Find<ComboBox>("LogDate");string selected=combo.SelectedItem as string;bool followToday=selected==null||selected==logDay.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
-  logDay=Store.Now().Date;var dates=Enumerable.Range(0,7).Select(i=>logDay.AddDays(-i).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).ToArray();combo.ItemsSource=dates;combo.SelectedItem=!followToday&&dates.Contains(selected)?selected:dates[0];loading=previous;LoadLogs();
+  bool followToday=selectedLogDate==null||selectedLogDate==logDay.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+  logDay=Store.Now().Date;
+  var dates=Enumerable.Range(0,7).Select(i=>logDay.AddDays(-i).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).ToArray();
+  if(followToday||!dates.Contains(selectedLogDate))selectedLogDate=dates[0];
+  var panel=Find<WrapPanel>("LogDates");
+  panel.Children.Clear();
+  foreach(string date in dates){
+   string chosen=date;
+   DateTime day=DateTime.ParseExact(date,"yyyy-MM-dd",CultureInfo.InvariantCulture);
+   var button=new Button{
+    Content=day==logDay?"今天":day.ToString("M/d",CultureInfo.InvariantCulture),
+    Tag=date,ToolTip=date,Padding=new Thickness(14,9,14,9),Margin=new Thickness(0,0,7,7)
+   };
+   System.Windows.Automation.AutomationProperties.SetName(button,date+" 日志");
+   button.Click+=delegate{selectedLogDate=chosen;RefreshLogButtons();LoadLogs();};
+   panel.Children.Add(button);
+  }
+  RefreshLogButtons();
+  LoadLogs();
+ }
+ void RefreshLogButtons(){
+  foreach(Button button in Find<WrapPanel>("LogDates").Children){
+   bool selected=String.Equals(button.Tag as string,selectedLogDate,StringComparison.Ordinal);
+   button.BorderThickness=new Thickness(selected?2:1);
+   button.Background=(Brush)new BrushConverter().ConvertFromString(selected?"#E5EDF8":"#FFFFFF");
+  }
  }
  internal string SafeLog(string value){
   string text=value??"";foreach(var account in config.Accounts){if(!String.IsNullOrEmpty(account.ApiAccount))text=text.Replace(account.ApiAccount,"[账号已隐藏]");if(!String.IsNullOrEmpty(account.ApiSecret))text=text.Replace(account.ApiSecret,"[凭据已隐藏]");}
   string password=Find<PasswordBox>("LoginPassword").Password;if(password.Length>0)text=text.Replace(password,"[密码已隐藏]");
+  string revealed=Find<TextBox>("RevealedPassword").Text;if(revealed.Length>0)text=text.Replace(revealed,"[密码已隐藏]");
   return Regex.Replace(text,@"(?i)(password|passwd|token|cookie|authorization|secret|密码|验证码)\s*[:=：]\s*[^\s,;]+","$1=[已隐藏]");
  }
  void LoadLogs(){try{
-  string date=Find<ComboBox>("LogDate").SelectedItem as string;if(date==null)return;string path=Store.FilePath("运行日志.txt");var recent=new Queue<string>(4000);
+  string date=selectedLogDate;if(date==null)return;string path=Store.FilePath("运行日志.txt");var recent=new Queue<string>(4000);
   if(File.Exists(path))foreach(string line in File.ReadLines(path))if(line.StartsWith(date+" ",StringComparison.Ordinal)){if(recent.Count==4000)recent.Dequeue();recent.Enqueue(line);}
   Find<TextBox>("LogsText").Text=recent.Count==0?"当日暂无运行记录。":String.Join(Environment.NewLine,recent.Select(SafeLog));Find<TextBox>("LogsText").ScrollToEnd();
  }catch{Find<TextBox>("LogsText").Text="日志读取失败，请检查文件权限后刷新。";}}

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -206,25 +206,25 @@ static class UpdateClient {
   string expected=Path.Combine(Path.GetDirectoryName(installer),"UpdateRunner.exe");
   if(!String.Equals(Path.GetFullPath(runner),expected,StringComparison.OrdinalIgnoreCase)||(File.GetAttributes(expected)&FileAttributes.ReparsePoint)!=0)throw new InvalidOperationException("更新程序位置无效。");
  }
- public static void StartInstall(string installer,string expectedHash){StartInstall(installer,expectedHash,Broker,System.Windows.Forms.Application.ExecutablePath,Startup.Enabled());}
- static void StartInstall(string installer,string expectedHash,Action<string,string,string> broker,string executable,bool startup){
+ public static void StartInstall(string installer,string expectedHash){StartInstall(installer,expectedHash,Broker,System.Windows.Forms.Application.ExecutablePath);}
+ static void StartInstall(string installer,string expectedHash,Action<string,string,string> broker,string executable){
   installer=ValidateInstallerPath(installer,Store.FilePath("updates"));
   using(var verified=OpenVerifiedInstaller(installer,expectedHash)){
    string runner=Path.Combine(Path.GetDirectoryName(installer),"UpdateRunner.exe");File.Copy(executable,runner,false);
-   try{string args="--install-update "+Quote(installer)+" "+Quote(Store.Dir)+" "+Process.GetCurrentProcess().Id+" "+(startup?"1":"0")+" "+expectedHash;broker(runner,args,Path.GetDirectoryName(runner));}
+   try{string args="--install-update "+Quote(installer)+" "+Quote(Store.Dir)+" "+Process.GetCurrentProcess().Id+" "+expectedHash;broker(runner,args,Path.GetDirectoryName(runner));}
    catch{TryCleanup(delegate{ValidateInstallerPath(installer,Store.FilePath("updates"));DeleteRegularFile(runner);});throw;}
   }
  }
  public static int Worker(string[] args){
-  if(args.Length!=6||args[0]!="--install-update"||(args[4]!="0"&&args[4]!="1")||!Regex.IsMatch(args[5]??"",@"\A[a-fA-F0-9]{64}\z"))throw new InvalidOperationException("更新参数无效。");
+  if(args.Length!=5||args[0]!="--install-update"||!Regex.IsMatch(args[4]??"",@"\A[a-fA-F0-9]{64}\z"))throw new InvalidOperationException("更新参数无效。");
   string directory=FullDirectory(args[2]),data=File.Exists(Path.Combine(directory,"installed.flag"))?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"FzuAttendanceAssistant"):directory;
   string installer=ValidateInstallerPath(args[1],Path.Combine(data,"updates"));
   ValidateRunnerPath(installer,System.Windows.Forms.Application.ExecutablePath);
   int pid;if(!Int32.TryParse(args[3],out pid)||pid<=0)throw new InvalidOperationException("更新进程参数无效。");string original=Path.Combine(directory,"晚点名助手.exe");
-  return RunInstallWorker(installer,args[5],delegate{
+  return RunInstallWorker(installer,args[4],delegate{
    try{using(var source=Process.GetProcessById(pid)){if(!String.Equals(source.MainModule.FileName,original,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("源程序不匹配。");if(!source.WaitForExit(45000))throw new InvalidOperationException("助手尚未退出，未开始安装。");}}catch(ArgumentException){}
   },delegate(string file){
-   using(var setup=Process.Start(new ProcessStartInfo(file,"/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="+Quote(directory)+" /TASKS="+Quote(args[4]=="1"?"desktopicon,startup":"desktopicon")){UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden})){if(setup==null)throw new InvalidOperationException("未能启动安装程序。");if(!setup.WaitForExit(300000))throw new InvalidOperationException("安装仍在进行，请等待安装完成。");if(setup.ExitCode!=0)throw new InvalidOperationException("更新未完成，安装返回代码 "+setup.ExitCode);}
+   using(var setup=Process.Start(new ProcessStartInfo(file,"/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="+Quote(directory)){UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden})){if(setup==null)throw new InvalidOperationException("未能启动安装程序。");if(!setup.WaitForExit(300000))throw new InvalidOperationException("安装仍在进行，请等待安装完成。");if(setup.ExitCode!=0)throw new InvalidOperationException("更新未完成，安装返回代码 "+setup.ExitCode);}
   },delegate{Broker(original,"--background",directory);},delegate{FinishWorkerFiles(installer,Path.Combine(data,"updates"));});
  }
  static int RunInstallWorker(string installer,string expectedHash,Action waitForSource,Action<string> execute,Action restore,Action finish){
@@ -301,10 +301,10 @@ static class UpdateClient {
    denied=false;try{RunInstallWorker(bPath,secondHash,delegate{},delegate(string path){throw new IOException("offline launch failure");},delegate{resumes++;},finish);}catch(IOException){denied=true;}
    if(!denied||resumes!=3||finished!=3)throw new Exception("Worker 启动失败后未释放缓存或恢复界面");
    denied=false;try{RunInstallWorker(bPath,secondHash,delegate{throw new InvalidOperationException("offline original still running");},delegate(string path){launches++;},delegate{resumes++;},finish);}catch(InvalidOperationException){denied=true;}if(!denied||resumes!=3||launches!=1||finished!=4)throw new Exception("源程序未退出时执行安装、重复恢复界面或遗留缓存");
-   denied=false;try{StartInstall(bPath,secondHash,delegate{throw new IOException("offline broker failure");},System.Windows.Forms.Application.ExecutablePath,false);}catch(IOException){denied=true;}
+   denied=false;try{StartInstall(bPath,secondHash,delegate{throw new IOException("offline broker failure");},System.Windows.Forms.Application.ExecutablePath);}catch(IOException){denied=true;}
    if(!denied||File.Exists(Path.Combine(Path.GetDirectoryName(bPath),"UpdateRunner.exe")))throw new Exception("交接失败后遗留了新复制的 Runner");
-   string args=null;StartInstall(bPath,secondHash,delegate(string exe,string arguments,string directory){args=arguments;if(Path.GetDirectoryName(exe)!=Path.GetDirectoryName(bPath)||!File.Exists(exe))throw new Exception("Runner 未绑定独占下载目录");},System.Windows.Forms.Application.ExecutablePath,false);
-   if(args==null||!args.EndsWith(" "+secondHash,StringComparison.Ordinal))throw new Exception("原始可信哈希未传给 Worker");
+   string args=null;StartInstall(bPath,secondHash,delegate(string exe,string arguments,string directory){args=arguments;if(Path.GetDirectoryName(exe)!=Path.GetDirectoryName(bPath)||!File.Exists(exe))throw new Exception("Runner 未绑定独占下载目录");},System.Windows.Forms.Application.ExecutablePath);
+   if(args==null||!args.EndsWith(" "+Process.GetCurrentProcess().Id+" "+secondHash,StringComparison.Ordinal))throw new Exception("未按 Worker 协议传入源进程和原始可信哈希");
    ValidateRunnerPath(bPath,Path.Combine(Path.GetDirectoryName(bPath),"UpdateRunner.exe"));denied=false;try{ValidateRunnerPath(bPath,Path.Combine(Path.GetDirectoryName(aPath),"UpdateRunner.exe"));}catch(InvalidOperationException){denied=true;}if(!denied)throw new Exception("Worker 未限制在对应安装包目录");
   }finally{foreach(string path in new[]{aPath,bPath,latePath,collisionPath})if(path!=null){string dir=Path.GetDirectoryName(path);foreach(string child in Directory.GetFiles(dir))File.Delete(child);Directory.Delete(dir);}}
  }

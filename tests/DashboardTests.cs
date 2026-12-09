@@ -3,13 +3,16 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
 
 namespace FzuAttendance {
 static class DashboardTests {
  static int checks;
  static void Require(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void Click(Dashboard view,string name){view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
- public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
  static void UpdateSourceSettings(){
   string settings=Store.FilePath("settings.json");System.IO.File.WriteAllText(settings,"{\"Accounts\":[],\"SkippedUpdateVersion\":\"8.0.0\"}");
   var compatible=Store.Read();Require(compatible.UpdateSource==UpdateClient.DefaultSource&&compatible.SkippedUpdateVersion=="8.0.0","既有多账号配置缺少来源时采用自己的仓库");
@@ -95,11 +98,17 @@ static class DashboardTests {
   var b=new Account{Id=Guid.NewGuid().ToString("N"),Label="乙",ApiAccount="10002",ApiSecret="cipher-b",Enabled=true,Time="22:05",FixedPosition=Account.DefaultPosition};
   var config=new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id};
   var view=new Dashboard(config);int writes=0;view.Persist=delegate{writes++;};view.Ask=delegate{return MessageBoxResult.No;};
+  var scheduleChanges=new List<string>();view.AccountSaved=account=>scheduleChanges.Add(account.Id);
   Require(!view.Find<TextBlock>("Feedback").Text.Contains("请选择账号"),"已有选中账号时应准确反馈");
   view.Find<TextBox>("AccountLabel").Text="甲改";view.Find<ListBox>("AccountsList").SelectedIndex=1;
   Require(config.SelectedId==b.Id&&a.Label=="甲","放弃草稿后切换不能覆盖旧账号");
   view.Find<TextBox>("AccountLabel").Text="乙改";Click(view,"SaveAccount");
   Require(b.Label=="乙改"&&b.ApiSecret=="cipher-b"&&a.Time=="21:05","密码空白应保留，账号设置应隔离");
+  Require(scheduleChanges.Count==0,"切换显示账号和改名都不会重置签到重试计时");
+  view.Find<TextBox>("Longitude").Text="118";Click(view,"SaveAccount");
+  Require(scheduleChanges.Count==0&&b.FixedPosition.StartsWith("118,"),"单独保存位置沿用上游冷却");
+  view.Find<TextBox>("MinutePicker").Text="42";Click(view,"SaveAccount");
+  Require(scheduleChanges.SequenceEqual(new[]{b.Id}),"保存签到时间仅通知该账号");
   view.Find<TextBox>("AccountLabel").Text="乙再改";view.Ask=delegate{return MessageBoxResult.Yes;};view.Find<ListBox>("AccountsList").SelectedIndex=0;
   Require(config.SelectedId==a.Id&&(string)((ListBoxItem)view.Find<ListBox>("AccountsList").SelectedItem).Tag==a.Id&&b.Label=="乙再改","保存后切换必须同步列表选中项和编辑目标");
   view.Find<ListBox>("AccountsList").SelectedIndex=1;view.Find<TextBox>("AccountLabel").Text="乙改";Click(view,"SaveAccount");
@@ -109,29 +118,223 @@ static class DashboardTests {
   Require(b.Label=="乙改"&&!view.Find<TextBlock>("Feedback").Text.Contains("sensitive"),"保存失败必须保留原配置且隐藏异常详情");
   view.Persist=delegate{writes++;};view.Ask=delegate{return MessageBoxResult.Cancel;};view.Find<ListBox>("AccountsList").SelectedIndex=0;Require(config.SelectedId==b.Id,"取消切换应保留账号和草稿");
   view.Ask=delegate{return MessageBoxResult.No;};Click(view,"AddAccount");view.Find<TextBox>("AccountLabel").Text="丙";view.Find<TextBox>("LoginAccount").Text="10003";view.Find<PasswordBox>("LoginPassword").Password="temporary-password";Click(view,"SaveAccount");
-  Require(config.Accounts.Count==3&&config.SelectedId!=a.Id&&config.SelectedId!=b.Id,"新增应独立分配ID");Require(view.Find<PasswordBox>("LoginPassword").Password=="","保存后必须清空明文密码");
+  Require(config.Accounts.Count==3&&config.SelectedId!=a.Id&&config.SelectedId!=b.Id,"新增应独立分配ID");Require(view.Find<PasswordBox>("LoginPassword").Password==""&&view.Find<TextBlock>("SavedPasswordMask").Visibility==Visibility.Visible,"保存后清空明文并显示已填写状态");
   var added=config.Accounts.Single(account=>account.Id==config.SelectedId);Require(added.ApiSecret!="temporary-password"&&ApiBackend.Password(added)=="temporary-password","新增密码应加密且可由当前Windows用户解密");
   view.Ask=delegate{return MessageBoxResult.No;};Click(view,"AddAccount");view.Find<TextBox>("AccountLabel").Text="重复账号";view.Find<TextBox>("LoginAccount").Text="10001";view.Find<PasswordBox>("LoginPassword").Password="other";Click(view,"SaveAccount");Require(config.Accounts.Count==3,"不能新增重复登录身份导致重复消费");view.Find<ListBox>("AccountsList").SelectedIndex=2;
   int removes=0;view.Remove=delegate{removes++;};view.Ask=delegate{return MessageBoxResult.No;};Click(view,"RemoveAccount");Require(removes==0,"移除必须确认");
   view.Ask=delegate{return MessageBoxResult.Yes;};view.Remove=delegate{throw new System.IO.IOException();};Click(view,"RemoveAccount");Require(config.Accounts.Count==3,"移除失败不能直接丢失配置");
   view.ReadHistory=delegate{return new Dictionary<string,string>{{Store.Now().ToString("yyyy-MM-dd"),"mystery"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("未识别"),"未知状态不能冒充成功或无记录");
-  view.ReadHistory=delegate{return new Dictionary<string,string>{{Store.Now().ToString("yyyy-MM-dd"),"pending"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("处理中"),"处理中不能冒充成功");
+  view.ReadHistory=delegate{return new Dictionary<string,string>{{Store.Now().ToString("yyyy-MM-dd"),"pending"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("无结果记录"),"旧版未完成记录没有成功或失败结果");
   view.ReadHistory=delegate(Account account){return new Dictionary<string,string>{{"2026-12-01",account.Id==a.Id?"success":"failed"},{"2026-12-02","pending"}};};view.Find<ListBox>("AccountsList").SelectedIndex=0;var calendar=view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid");Require(calendar.Children.Cast<Border>().Any(cell=>Convert.ToString(cell.ToolTip)=="2026年12月1日 · 成功"),"月历成功状态");view.Find<ListBox>("AccountsList").SelectedIndex=1;Require(calendar.Children.Cast<Border>().Any(cell=>Convert.ToString(cell.ToolTip)=="2026年12月1日 · 失败"),"切换账号必须读取独立历史和失败状态");view.ReadHistory=delegate{throw new System.IO.IOException();};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("读取失败"),"历史损坏不能显示成无记录");view.ReadHistory=delegate{return new Dictionary<string,string>();};view.RefreshCalendar();
-  Require(view.Find<ComboBox>("MonthJump").Items.Count==49,"应能直接跳转近四年月历");view.Find<ComboBox>("MonthJump").SelectedIndex=48;Require(view.Find<TextBlock>("MonthTitle").Text.Contains("2022年 12月"),"跳转四年前月份");Click(view,"TodayMonth");Require(view.Find<TextBlock>("MonthTitle").Text.Contains("2026年 12月"),"返回当前月份");
+  Click(view,"YearPicker");var years=view.Find<System.Windows.Controls.Primitives.UniformGrid>("YearOptions");Require(years.Children.Count==2026-Store.CalendarFirstMonth(Store.Now()).Year+1,"年份独立选择面板包含可用年份");((Button)years.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Click(view,"MonthPicker");((Button)view.Find<System.Windows.Controls.Primitives.UniformGrid>("MonthOptions").Children[11]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Require(view.Find<Button>("YearPicker").Content.ToString()==Store.CalendarFirstMonth(Store.Now()).Year.ToString()+"年","年份选择后独立选择月份");Click(view,"TodayMonth");Require(view.Find<Button>("YearPicker").Content.ToString()=="2026年"&&view.Find<Button>("MonthPicker").Content.ToString()=="12月","返回当前月份");
   var cells=view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid").Children.Cast<System.Windows.Controls.Border>();Require(cells.Any(cell=>Convert.ToString(cell.ToolTip).Contains("未到日期")),"未来无记录日期应与过去无记录区分");
-  Require(Dashboard.CalendarStart(new DateTime(2026,12,7))==new DateTime(2022,12,1),"月历下限应含近四年");
+  Require(Dashboard.CalendarStart(new DateTime(2026,12,7))==Store.CalendarFirstMonth(new DateTime(2026,12,7)),"月历下限应含近四年");
   bool startupRead=false,startupWritten=false;view.ReadStartup=delegate{startupRead=true;return true;};view.WriteStartup=delegate(bool enabled){startupWritten=!enabled;};view.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));Require(startupRead&&view.Find<CheckBox>("StartupToggle").IsChecked==true,"首次显示后读取开机设置");view.Find<CheckBox>("StartupToggle").IsChecked=false;view.Find<CheckBox>("StartupToggle").RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));Require(startupWritten,"开机设置应交给主控写入");
+  int checks=0,probes=0;view.CheckRequested=delegate(Account selected){if(selected.Id==config.SelectedId)checks++;};view.ProbeRequested=delegate(Account selected){if(selected.Id==config.SelectedId)probes++;};
+  view.IsBusy=delegate{return true;};Click(view,"CheckNow");Click(view,"Probe");Require(checks==1&&probes==1,"手动签到与检查连接在后台任务运行时交给调度器");
   string secret="private-password";view.Find<PasswordBox>("LoginPassword").Password=secret;Require(!view.SafeLog("account=10001 password="+secret).Contains(secret)&&!view.SafeLog("10001").Contains("10001"),"日志应遮蔽已知账户和输入密码");
   view.IsBusy=delegate{return true;};int count=config.Accounts.Count;Click(view,"AddAccount");Require(config.Accounts.Count==count,"运行中不能修改账户");
   var savedCulture=System.Threading.Thread.CurrentThread.CurrentCulture;try{
    System.Threading.Thread.CurrentThread.CurrentCulture=new System.Globalization.CultureInfo("th-TH");
-   view.ReadHistory=delegate{return new Dictionary<string,string>{{"2026-12-07","success"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("成功"),"非公历区域月历按公历键读取");Require((string)view.Find<ComboBox>("MonthJump").Items[0]=="2026-12","月份跳转公历键");
+   view.ReadHistory=delegate{return new Dictionary<string,string>{{"2026-12-07","success"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("成功"),"非公历区域月历按公历键读取");Require(view.Find<Button>("YearPicker").Content.ToString()=="2026年","月份选择采用公历");
    var lines=Enumerable.Range(0,4005).Select(i=>"2026-12-07 22:00:00 event-"+i.ToString("D4")).ToArray();System.IO.File.WriteAllLines(Store.FilePath("运行日志.txt"),lines);Click(view,"RefreshLogs");string log=view.Find<TextBox>("LogsText").Text;Require(!log.Contains("event-0004")&&log.Contains("event-4004")&&log.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==4000,"日志显示最新4000条");
-   Store.Clock=delegate{return new DateTime(2026,12,8,0,0,1);};view.RefreshCalendar();Require((string)view.Find<ComboBox>("LogDate").Items[0]=="2026-12-08"&&view.Find<ComboBox>("LogDate").Items.Count==7,"跨日刷新七日日志日期");
-   Store.Clock=delegate{return new DateTime(2026,12,9,0,0,1);};Click(view,"RefreshLogs");Require((string)view.Find<ComboBox>("LogDate").Items[0]=="2026-12-09","手动刷新更新七日日期");
+   Store.Clock=delegate{return new DateTime(2026,12,8,0,0,1);};view.RefreshCalendar();Require((string)((Button)view.Find<WrapPanel>("LogDates").Children[0]).Tag=="2026-12-08"&&view.Find<WrapPanel>("LogDates").Children.Count==7,"跨日刷新七日日志日期");
+   Store.Clock=delegate{return new DateTime(2026,12,9,0,0,1);};Click(view,"RefreshLogs");Require((string)((Button)view.Find<WrapPanel>("LogDates").Children[0]).Tag=="2026-12-09","手动刷新更新七日日期");
   }finally{System.Threading.Thread.CurrentThread.CurrentCulture=savedCulture;}
   ConfirmationRaces();
   Require(writes>=3,"应持久化账号编辑和选择");view.IsBusy=delegate{return false;};view.Ask=delegate{return MessageBoxResult.No;};view.PrepareExit();view.Close();
+ }
+ static IEnumerable<DependencyObject> Descendants(DependencyObject root){yield return root;foreach(object child in LogicalTreeHelper.GetChildren(root)){var dependency=child as DependencyObject;if(dependency!=null)foreach(var descendant in Descendants(dependency))yield return descendant;}}
+ static bool HasSuccessBadge(ListBoxItem item){return ((Grid)item.Content).Children.Cast<UIElement>().OfType<TextBlock>().Any(block=>Convert.ToString(block.Tag)=="SuccessBadge"&&block.Visibility==Visibility.Visible);}
+ static void RedesignedControls(){
+  Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};
+  var a=new Account{Id=Guid.NewGuid().ToString("N"),Label="界面甲",ApiAccount="fake-ui-a",ApiSecret=ApiBackend.Protect("offline-only-password"),Time="21:05"};var b=new Account{Id=Guid.NewGuid().ToString("N"),Label="界面乙",ApiAccount="fake-ui-b",ApiSecret=ApiBackend.Protect("offline-other-password"),Time="22:05"};
+  var view=new Dashboard(new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id});view.Persist=delegate{};view.Ask=delegate{return MessageBoxResult.No;};
+  Require(!Descendants(view.Root).OfType<ComboBox>().Any(),"全界面彻底移除ComboBox");Require(view.Find<TextBox>("HourPicker")!=null&&view.Find<TextBox>("MinutePicker")!=null,"签到时分支持直接输入");
+  var hour=view.Find<TextBox>("HourPicker");var minute=view.Find<TextBox>("MinutePicker");
+  Require(new[]{"HourDown","HourUp","MinuteDown","MinuteUp"}.All(name=>view.Root.FindName(name)==null),"时间输入只显示小时和分钟输入框");
+  hour.Text="24";Require(!view.SaveAccount()&&a.Time=="21:05","非法小时不能保存");
+  hour.Text="23";minute.Text="60";Require(!view.SaveAccount()&&a.Time=="21:05","非法分钟不能保存");
+  minute.Text="7";Require(view.SaveAccount()&&a.Time=="23:07","输入的有效时分保存为两位数");
+  Require(view.Find<TextBlock>("SavedPasswordMask").Visibility==Visibility.Visible&&view.Find<TextBox>("RevealedPassword").Visibility==Visibility.Collapsed,"已存密码默认隐藏且有填写状态");Click(view,"TogglePassword");Require(view.Find<TextBox>("RevealedPassword").Text=="offline-only-password","眼睛可查看当前账号已存密码");view.Find<TextBox>("RevealedPassword").Text="offline-new-password";Click(view,"SaveAccount");Require(ApiBackend.Password(a)=="offline-new-password"&&view.Find<TextBlock>("SavedPasswordMask").Visibility==Visibility.Visible&&view.Find<TextBox>("RevealedPassword").Text=="","可见编辑保存后隐藏并显示填写状态");
+  Click(view,"TogglePassword");view.Find<TabControl>("MainTabs").SelectedIndex=1;view.Find<TabControl>("MainTabs").SelectedIndex=0;Require(view.Find<TextBox>("RevealedPassword").Visibility==Visibility.Collapsed&&view.Find<TextBox>("RevealedPassword").Text=="","离开设置隐藏明文");
+  view.Find<PasswordBox>("LoginPassword").Password="draft-private";Click(view,"TogglePassword");Require(!view.SafeLog("draft-private").Contains("draft-private"),"当前输入及显示密码不泄漏到日志");view.Find<ListBox>("AccountsList").SelectedIndex=1;Require(view.Find<TextBox>("RevealedPassword").Text==""&&view.Find<TextBox>("RevealedPassword").Visibility==Visibility.Collapsed,"切换账号隐藏旧明文");
+  view.ReadHistory=delegate(Account account){return new Dictionary<string,string>{{"2026-12-07",account==a?"success":"pending"},{"2026-12-06","failed"}};};view.Find<TextBox>("AccountLabel").Text="保留草稿";view.RefreshCalendar();var list=view.Find<ListBox>("AccountsList");Require(HasSuccessBadge((ListBoxItem)list.Items[0])&&!HasSuccessBadge((ListBoxItem)list.Items[1]),"侧栏仅当天成功显示绿勾");Require(view.Find<TextBox>("AccountLabel").Text=="保留草稿"&&list.SelectedIndex==1,"刷新成功勾不影响草稿和选中");
+  var cells=view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid").Children.Cast<Border>().ToList();
+  Require(cells.All(cell=>cell.Width==cell.Height&&cell.Width<=36),"紧凑方形日期格");
+  var pending=cells.Single(cell=>Convert.ToString(cell.ToolTip).StartsWith("2026年12月7日"));
+  Require(Convert.ToString(pending.ToolTip).EndsWith("无结果记录"),"旧版未完成记录保持普通日期样式");
+  RequireCalendarColor((Border)pending.Child,"#FFF4F6F9","#FFDFE5ED");
+  Store.Clock=delegate{return new DateTime(2026,12,8,0,0,1);};view.RefreshCalendar();Require(!HasSuccessBadge((ListBoxItem)list.Items[0])&&view.Find<TextBox>("AccountLabel").Text=="保留草稿","跨天清除旧成功勾并保护编辑草稿");
+  var dates=view.Find<WrapPanel>("LogDates");Require(dates.Children.Count==7,"日志直接呈现七个日期按钮");((Button)dates.Children[6]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Click(view,"RefreshLogs");Require(dates.Children.Cast<Button>().Single(button=>button.BorderThickness.Left==2).Tag.ToString()=="2026-12-02","手动刷新保留所选日志日期");
+  Require(view.Find<CheckBox>("AutoEnabled").Focusable&&view.Find<CheckBox>("AutoEnabled").MinHeight>=40,"自动签到大开关支持键盘焦点");view.PrepareExit();view.Close();
+ }
+ static void RequireCalendarColor(Border cell,string fill,string stroke){
+  Require(cell.Background.ToString()==fill&&cell.BorderBrush.ToString()==stroke,"日期格保留对应状态的底色与描边");
+ }
+ static void RequireCalendarFits(Dashboard view){
+  view.UpdateLayout();
+  var grid=view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid");
+  var scroll=view.Find<ScrollViewer>("CalendarScroll");
+  Require(grid.Rows==6&&grid.Children.Count==42,"验收月份有完整六周");
+  Require(scroll.ScrollableHeight<0.5,"六周月历完整显示，无垂直滚动");
+  Require(view.Root.ActualWidth<view.ActualWidth&&view.Root.ActualHeight<view.ActualHeight,"用扣除窗口边框和标题栏后的客户区验收");
+  var previous=view.Find<Button>("PreviousMonth");var next=view.Find<Button>("NextMonth");
+  var cardContent=(StackPanel)((Grid)grid.Parent).Parent;
+  Point dates=grid.TranslatePoint(new Point(0,grid.ActualHeight/2),cardContent);
+  Point first=previous.TranslatePoint(new Point(0,previous.ActualHeight/2),cardContent);
+  Point last=next.TranslatePoint(new Point(next.ActualWidth,next.ActualHeight/2),cardContent);
+  Require(Math.Abs(dates.X+grid.ActualWidth/2-cardContent.ActualWidth/2)<1,"日期表格按卡片内容宽度居中");
+  Require(Math.Abs(first.X)<1&&Math.Abs(last.X-cardContent.ActualWidth)<1,"翻月按钮分别对齐月历卡片的内容边缘");
+  Require(dates.X-first.X-previous.ActualWidth>16&&last.X-next.ActualWidth-dates.X-grid.ActualWidth>16,"两侧翻月按钮与日期格之间留有间距");
+  Require(Math.Abs(first.Y-dates.Y)<1&&Math.Abs(last.Y-dates.Y)<1,"两侧翻月按钮与日期表格垂直居中");
+  RequireMonthNavigation(previous,"上个月",true);
+  RequireMonthNavigation(next,"下个月",false);
+ }
+ static void RequireMonthNavigation(Button button,string name,bool left){
+  var hitArea=VisualTreeHelper.GetChild(button,0) as Grid;
+  var arrow=button.Template.FindName("Arrow",button) as Path;
+  Require(hitArea!=null&&arrow!=null&&arrow.Data!=null&&hitArea.Children.Count==1&&hitArea.Children[0]==arrow,"翻月按钮只绘制箭头");
+  var background=hitArea.Background as SolidColorBrush;
+  Require(background!=null&&background.Color==Colors.Transparent&&button.BorderThickness==new Thickness(0)&&button.FocusVisualStyle==null,"翻月按钮无底色、边框和默认焦点轮廓");
+  double edge=left?arrow.TranslatePoint(new Point(0,0),button).X:arrow.TranslatePoint(new Point(arrow.ActualWidth,0),button).X;
+  Require(Math.Abs(edge-(left?0:button.ActualWidth))<1,"箭头对齐按钮的外侧边缘");
+  Require(button.ActualWidth>=44&&button.ActualHeight>=44&&button.Focusable&&button.IsTabStop,"翻月按钮保留可用的点击区域和键盘焦点");
+  if(button.IsEnabled){
+   var point=new Point(left?button.ActualWidth-2:2,2);
+   Require(button.InputHitTest(point)==hitArea,"透明点击区能够命中按钮");
+  }
+  var peer=System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(button);
+  Require(peer.GetName()==name,"读屏区分上一月和下一月");
+ }
+ static string SaveLongUpdateSource(Dashboard view){
+  string source=new string('W',39)+"/"+new string('W',100);
+  view.Persist=delegate{};
+  view.Find<TextBox>("UpdateSourceInput").Text=source;
+  Click(view,"SaveUpdateSource");
+  return source;
+ }
+ static void CompactWindowAndCalendar(){
+  Store.Clock=delegate{return new DateTime(2027,5,7,22,0,0);};
+  var saved=new Dashboard(new Config{WindowWidth=1010,WindowHeight=760,WindowMaximized=true});
+  Require(saved.Width==1010&&saved.Height==760&&saved.WindowState==WindowState.Maximized,"已保存的窗口大小和最大化可恢复");
+  saved.Close();
+  var account=new Account{Label="离线界面",ApiAccount="fake-compact-ui"};
+  var view=new Dashboard(new Config{Accounts=new List<Account>{account},SelectedId=account.Id});
+  try{
+   Require(view.Width==840&&view.Height==650&&view.MinWidth<view.Width&&view.MinHeight<view.Height,"未保存窗口尺寸时使用紧凑默认尺寸 840×650");
+   view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();
+   RequireCalendarFits(view);
+   view.Width=view.MinWidth;view.Height=view.MinHeight;
+   RequireCalendarFits(view);
+   var feedback=view.Find<TextBlock>("Feedback");
+   double feedbackHeight=feedback.ActualHeight;
+   string source=SaveLongUpdateSource(view);
+   Require(feedback.Text.Contains(source),"真实保存更新来源显示完整长反馈");
+   Require(view.Find<Border>("YearPanel").Visibility==Visibility.Collapsed&&view.Find<Border>("MonthPanel").Visibility==Visibility.Collapsed,"布局验收时年月选择面板处于收起状态");
+   RequireCalendarFits(view);
+   Require(Math.Abs(feedback.ActualHeight-feedbackHeight)<0.5&&feedback.TextTrimming==TextTrimming.CharacterEllipsis,"长反馈与普通反馈同高，超出的文本显示省略号");
+   Require(feedback.Focusable&&KeyboardNavigation.GetIsTabStop(feedback),"反馈可从键盘 Tab 顺序访问");
+   var peer=System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(feedback);
+   Require(peer.GetName().Contains(source),"读屏读取完整反馈");
+   var detail=feedback.ToolTip as ToolTip;
+   Require(detail!=null&&ToolTipService.GetIsEnabled(feedback)&&Convert.ToString(detail.Content)==feedback.Text,"鼠标提示包含完整长反馈");
+   feedback.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice,Environment.TickCount,null,feedback){RoutedEvent=Keyboard.GotKeyboardFocusEvent});
+   Require(detail.IsOpen,"键盘聚焦打开完整反馈提示");
+   feedback.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice,Environment.TickCount,feedback,null){RoutedEvent=Keyboard.LostKeyboardFocusEvent});
+   Require(!detail.IsOpen,"键盘移出反馈时关闭提示");
+   var grid=view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid");
+   foreach(var state in new[]{"success","failed",null}){
+    view.ReadHistory=delegate{return state==null?new Dictionary<string,string>():new Dictionary<string,string>{{"2027-05-07",state}};};
+    view.RefreshCalendar();
+    string date="2027年5月7日";
+    var today=grid.Children.Cast<Border>().Single(cell=>Convert.ToString(cell.ToolTip).StartsWith(date));
+    var status=today.Child as Border;
+    Require(today.BorderBrush.ToString()=="#FF2368C7"&&today.BorderThickness.Left>=2&&today.Padding.Left>=1&&status!=null,"今天始终用清楚的蓝色外描边标示");
+    RequireCalendarColor(status,state=="success"?"#FFE5F5EA":state=="failed"?"#FFFBEAEA":"#FFF4F6F9",state=="success"?"#FF66A67D":state=="failed"?"#FFCF7774":"#FFDFE5ED");
+    Require(((TextBlock)status.Child).Text=="7"&&((TextBlock)status.Child).FontWeight==FontWeights.Bold,"今天的日期仍然清楚可读");
+    Require(grid.Children.Cast<Border>().Count(cell=>cell.BorderBrush.ToString()=="#FF2368C7")==1,"蓝色外描边只用于今天");
+   }
+   var previous=view.Find<Button>("PreviousMonth");var next=view.Find<Button>("NextMonth");
+   Require(previous.IsEnabled&&!next.IsEnabled,"当前月份禁用向后翻月");
+   var nextArrow=(Path)next.Template.FindName("Arrow",next);
+   var disabledStroke=nextArrow.Stroke;
+   var previousArrow=(Path)previous.Template.FindName("Arrow",previous);
+   Require(previousArrow.Stroke.ToString()!=disabledStroke.ToString(),"当前月份的可用和禁用箭头可区分");
+   var interactionTriggers=previous.Template.Triggers.OfType<Trigger>().Where(trigger=>trigger.Property==UIElement.IsMouseOverProperty||trigger.Property==UIElement.IsKeyboardFocusedProperty).ToList();
+   Require(interactionTriggers.Count==2&&interactionTriggers.All(trigger=>trigger.Setters.Count>0&&trigger.Setters.OfType<Setter>().All(setter=>setter.TargetName=="Arrow")),"指针悬停和键盘焦点的视觉反馈只作用于箭头");
+   Click(view,"PreviousMonth");Require(next.IsEnabled&&view.Find<Button>("MonthPicker").Content.ToString()=="4月","可向前翻一个月");
+   RequireMonthNavigation(next,"下个月",false);
+   Require(nextArrow.Stroke.ToString()!=disabledStroke.ToString(),"禁用只改变箭头显示");
+   Click(view,"NextMonth");Require(!next.IsEnabled&&view.Find<Button>("MonthPicker").Content.ToString()=="5月","可返回当前月份");
+   var firstMonth=Dashboard.CalendarStart(Store.Now());
+   for(var current=new DateTime(2027,5,1);current>firstMonth;current=current.AddMonths(-1))Click(view,"PreviousMonth");
+   Click(view,"PreviousMonth");
+   Require(!previous.IsEnabled&&next.IsEnabled&&view.Find<Button>("MonthPicker").Content.ToString()==firstMonth.Month+"月"&&view.Find<Button>("YearPicker").Content.ToString()==firstMonth.Year+"年","最早月份边界保留");
+  }finally{view.Close();}
+ }
+ static void PasswordAndCalendarReview(){
+  Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};
+  var a=new Account{Label="离线密码甲",ApiAccount="fake-review-a",ApiSecret=ApiBackend.Protect("offline-saved-a")};
+  var b=new Account{Label="离线密码乙",ApiAccount="fake-review-b",ApiSecret=ApiBackend.Protect("offline-saved-b")};
+  var view=new Dashboard(new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id});
+  view.Persist=delegate{};view.Ask=delegate{return MessageBoxResult.No;};
+  var plain=view.Find<TextBox>("RevealedPassword");
+  Require(!plain.IsUndoEnabled,"密码明文框禁用撤销历史");
+  Click(view,"TogglePassword");plain.Clear();
+  Require(view.Find<TextBlock>("PasswordHint").Text.Contains("留空")&&view.Find<TextBlock>("PasswordHint").Text.Contains("保留原密码"),"清空已存密码的显示内容时即时解释保留语义");
+  Click(view,"SaveAccount");
+  Require(ApiBackend.Password(a)=="offline-saved-a"&&view.Find<TextBlock>("PasswordHint").Text.Contains("保留原密码"),"留空保存保留原密码并保持清晰提示");
+  Click(view,"TogglePassword");plain.Text="offline-replaced";Click(view,"TogglePassword");plain.Undo();
+  Require(plain.Text==""&&!plain.CanUndo,"关眼清空明文且不能撤销恢复");
+  Click(view,"TogglePassword");view.Find<ListBox>("AccountsList").SelectedIndex=1;plain.Undo();
+  Require(plain.Text==""&&!plain.CanUndo,"切换账号后不能撤销恢复旧账号明文");
+  string yearName=System.Windows.Automation.AutomationProperties.GetName(view.Find<Button>("YearPicker"));
+  string monthName=System.Windows.Automation.AutomationProperties.GetName(view.Find<Button>("MonthPicker"));
+  Require(yearName.Contains("2026年12月")&&monthName.Contains("2026年12月"),"年月选择按钮的自动化名称含当前年月");
+  Store.Clock=delegate{return new DateTime(2027,1,7,22,0,0);};Click(view,"TodayMonth");
+  Require(System.Windows.Automation.AutomationProperties.GetName(view.Find<Button>("YearPicker")).Contains("2027年1月")&&System.Windows.Automation.AutomationProperties.GetName(view.Find<Button>("MonthPicker")).Contains("2027年1月"),"切换月份同步更新自动化名称");
+  view.PrepareExit();view.Close();
+ }
+ internal static void RenderPreview(string dir){
+  string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-preview-"+Guid.NewGuid().ToString("N"));
+  System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);
+  try{
+   System.IO.Directory.CreateDirectory(dir);
+   Store.CalendarFirstMonth(new DateTime(2027,4,1));
+   Store.Clock=delegate{return new DateTime(2027,5,7,22,0,0);};
+   var a=new Account{Label="离线演示甲",ApiAccount="fake-ui-a",ApiSecret=ApiBackend.Protect("offline-preview-only"),Enabled=true,Time="21:05"};
+   var b=new Account{Label="离线演示乙",ApiAccount="fake-ui-b",ApiSecret=ApiBackend.Protect("offline-preview-b"),Time="22:15"};
+   var view=new Dashboard(new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id});
+   try{
+    view.Persist=delegate{};view.ShowInTaskbar=false;view.ShowActivated=false;view.Show();
+    foreach(string state in new[]{"success","failed","empty"}){
+     view.ReadHistory=delegate{
+      var history=new Dictionary<string,string>{{"2027-05-04","success"},{"2027-05-05","pending"},{"2027-05-06","failed"}};
+      if(state!="empty")history.Add("2027-05-07",state);
+      return history;
+     };
+     view.RefreshCalendar();RequireCalendarFits(view);RenderClient(view,dir,"calendar-"+state);
+    }
+    var tabs=view.Find<TabControl>("MainTabs");
+    tabs.SelectedIndex=1;RenderClient(view,dir,"accounts");
+    tabs.SelectedIndex=2;RenderClient(view,dir,"logs");
+    tabs.SelectedIndex=0;view.Width=view.MinWidth;view.Height=view.MinHeight;
+    RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar");
+    SaveLongUpdateSource(view);
+    RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar-long-feedback");
+   }finally{view.Close();}
+  }finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}
+ }
+ static void RenderClient(Dashboard view,string dir,string name){
+  view.UpdateLayout();
+  var dpi=System.Windows.Media.VisualTreeHelper.GetDpi(view.Root);
+  int width=(int)Math.Ceiling(view.Root.ActualWidth*dpi.DpiScaleX),height=(int)Math.Ceiling(view.Root.ActualHeight*dpi.DpiScaleY);
+  var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(width,height,dpi.PixelsPerInchX,dpi.PixelsPerInchY,System.Windows.Media.PixelFormats.Pbgra32);
+  bitmap.Render(view.Root);
+  var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+  encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+  using(var stream=System.IO.File.Create(System.IO.Path.Combine(dir,name+".png")))encoder.Save(stream);
  }
  static void ConfirmationRaces(){
   var a=new Account{Id=Guid.NewGuid().ToString("N"),Label="竞态甲",ApiAccount="offline-a",ApiSecret="cipher-a"};
@@ -154,7 +357,7 @@ static class DashboardTests {
 }
 #if DASHBOARD_TESTS
 public class DashboardOfflineEntry {
- [STAThread] public static void Main(string[] args){DashboardTests.Run();if(args.Length>0){var a=new Account{Label="离线演示账号",ApiAccount="fake-offline",Time="21:05",Enabled=true};Dashboard.Render(args[0],new Config{Accounts=new List<Account>{a},SelectedId=a.Id});}System.Console.WriteLine("Dashboard offline tests passed");}
+ [STAThread] public static void Main(string[] args){try{DashboardTests.Run();if(args.Length>0)DashboardTests.RenderPreview(args[0]);System.Console.WriteLine("Dashboard offline tests passed");}catch(Exception error){for(var current=error;current!=null;current=current.InnerException)System.Console.WriteLine(current.GetType().Name+": "+current.Message+"\n"+current.StackTrace);Environment.ExitCode=1;}}
 }
 #endif
 }
