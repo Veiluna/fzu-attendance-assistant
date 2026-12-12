@@ -20,6 +20,8 @@ internal class Dashboard : Window {
  public Action UpdateRequested,UpdateSourceChanged;
  internal Action<bool,string,string,string> SaveCloud;
  internal Action<string> SyncCloud;
+ internal Func<bool,bool> SaveLabelSharing;
+ bool shareLabels,canShareLabels;
  public Func<bool> IsBusy,ReadStartup;
  public Action<bool> WriteStartup;
  internal Action<Config> Persist=Store.Save;
@@ -145,12 +147,25 @@ internal class Dashboard : Window {
    int version=cloudEditVersion;
    if(cloudDirty&&Ask("放弃未保存的云端设置？",MessageBoxButton.YesNo)==MessageBoxResult.Yes&&version==cloudEditVersion)RestoreCloudEditor();
   });
+  var share=Find<CheckBox>("ShareLabels");
+  share.Click+=delegate{
+   bool requested=share.IsChecked==true;
+   share.IsChecked=shareLabels;
+   if(requested==shareLabels||!share.IsEnabled||HasEdits||Busy()||SaveLabelSharing==null)return;
+   int version=cloudEditVersion;
+   if(requested&&Ask("将本机所有账号的备注同步到当前设备？\n\n管理后台和 Agent 将能读取这些备注。请先确认其中没有学号、密码等隐私信息。今后修改备注会自动同步。",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+   if(version!=cloudEditVersion||HasEdits||!share.IsEnabled||Busy())return;
+   if(SaveLabelSharing(requested)){shareLabels=requested;share.IsChecked=requested;}
+  };
   Hook("SyncNow",delegate{RequestCloud("normal");});
   Hook("UseLocalPlan",delegate{RequestCloud("local");});
   Hook("UseRemotePlan",delegate{RequestCloud("remote");});
   LoadCloud(false,"","school-pc",false);
  }
- internal void LoadCloud(bool enabled,string url,string id,bool hasToken,bool managed=false){
+ internal void LoadCloud(bool enabled,string url,string id,bool hasToken,bool managed=false,bool shared=false,bool locked=false){
+  canShareLabels=enabled&&hasToken&&!locked;
+  shareLabels=shared&&enabled;
+  Find<CheckBox>("ShareLabels").IsChecked=shareLabels;
   Find<CheckBox>("CloudEnabled").IsEnabled=!managed;
   cloudEnabled=enabled;cloudUrl=url??"";cloudDevice=id??"";cloudHasToken=hasToken;
   RestoreCloudEditor();
@@ -188,6 +203,7 @@ internal class Dashboard : Window {
  }
  void RefreshCloudActions(){
   bool ready=cloudEnabled&&cloudHasToken&&!cloudDirty;
+  Find<CheckBox>("ShareLabels").IsEnabled=canShareLabels&&ready;
   Find<Button>("SyncNow").IsEnabled=ready;
   Find<WrapPanel>("CloudConflict").Visibility=ready&&cloudConflict?Visibility.Visible:Visibility.Collapsed;
  }

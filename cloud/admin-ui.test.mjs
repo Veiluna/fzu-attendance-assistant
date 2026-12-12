@@ -253,15 +253,78 @@ test("签发结果未知时提示撤销可能已持久化的会话",async()=>{
   await el("retryLogout").onclick();
   assert.equal(logouts.length,1);
 });
-test("匿名账号默认显示序号和短 ID，完整 ID 可展开核对",async()=>{
-  const account = {id:"a".repeat(32),enabled:true,time:"21:05",plans:{}};
-  const {el,login}=mount(path=>path.endsWith(id)?{device,plan:{enabled:true,accounts:[account]}}:list);
-  await login();
-  await el("devices").children[0].children.at(-1).onclick();
-  const entry=el("plan").children[2];
-  assert.match(entry.children[0].textContent,/账号 1/);
-  assert.ok(!entry.children[0].textContent.includes(account.id));
-  assert.equal(entry.children[2].children[1].textContent,account.id);
+const account = {id:"a".repeat(32),enabled:true,time:"21:05",plans:{"2027-01-01":"skip"}};
+const allText = item => item.textContent + item.children.map(allText).join("");
+async function openPlan(accounts) {
+  const plan = accounts && {enabled:true,accounts};
+  const page = mount(path => path.endsWith(id) ? {device,plan} : list);
+  await page.login();
+  await page.el("devices").children[0].children.at(-1).onclick();
+  return page;
+}
+
+test("备注按纯文本展示，旧计划沿用原序号，匿名 ID 仅在展开时写入页面", async () => {
+  const label = "<img src=x onerror=alert(1)>";
+  const {el} = await openPlan([account, {...account,id:"b".repeat(32),label}]);
+  const [first,second] = el("accounts").children;
+  assert.equal(first.children[0].children[0].textContent,"账号 1");
+  assert.equal(second.children[0].children[0].textContent,label);
+  assert.match(allText(second),/21:05.*2027-01-01.*跳过/);
+  assert.match(html,/云端同步.*同步账号备注/);
+  assert.doesNotMatch(allText(el("accounts")),/aaaaaa|bbbbbb|尾号/);
+  const details = first.children.at(-1);
+  details.open = true;
+  details.ontoggle();
+  assert.equal(details.children[1].textContent,account.id);
+  details.open = false;
+  details.ontoggle();
+  assert.doesNotMatch(allText(first),/aaaaaa/);
+});
+
+test("同名备注及与默认账号名重名时独立标识，按备注或 ID 局部搜索不重排序号", async () => {
+  const {el,calls} = await openPlan([account, {...account,id:"b".repeat(32),label:"账号 1"},
+    {...account,id:"c".repeat(32),label:"Team甲"}, {...account,id:"d".repeat(32),label:"Team甲"}]);
+  const headers = () => el("accounts").children.map(row => row.children[0].children.map(item => item.textContent));
+  const search = query => { el("accountSearch").value = query; el("accountSearch").oninput(); };
+  const expected = [["账号 1","无备注"],["账号 1","序号 2"],["Team甲","序号 3"],["Team甲","序号 4"]];
+  assert.deepEqual(headers(),expected);
+  el("search").value = id;
+  el("search").oninput();
+  search(" TEAM ");
+  assert.deepEqual(headers(),expected.slice(2));
+  search("DDDDDD");
+  assert.deepEqual(headers(),expected.slice(3));
+  assert.doesNotMatch(allText(el("accounts")),/dddddd/);
+  search("不存在的备注");
+  assert.equal(el("accounts").children.length,0);
+  assert.match(el("accountCount").textContent,/没有匹配/);
+  el("clearAccountSearch").onclick();
+  assert.equal(el("accountSearch").value,"");
+  assert.deepEqual(headers(),expected);
+  assert.equal(el("search").value,id);
+  assert.equal(calls.length,2);
+  search("Team");
+  el("closeDetail").onclick();
+  assert.equal(el("accountSearch").value + el("accountCount").textContent,"");
+  assert.equal(el("accounts").children.length,0);
+  search("");
+  assert.equal(el("accounts").children.length,0);
+});
+
+test("无计划或空计划不提供账号筛选，非法备注不会作为账号名显示", async () => {
+  for (const accounts of [null,[]]) {
+    const {el} = await openPlan(accounts);
+    assert.equal(el("detail").open,true);
+    assert.equal(el("accountTools").hidden,true);
+    assert.equal(el("accounts").children.length,0);
+  }
+  for (const label of [null,{}, "", "  ", "a\nb", "a\u0080", "a\u202e", "a\ud800", "😀".repeat(40)+"x"]) {
+    const {el} = await openPlan([{...account,label}]);
+    assert.notEqual(el("detail").open,true);
+    assert.match(el("message").textContent,/未能读取/);
+  }
+  const {el} = await openPlan([{...account,label:"😀".repeat(40)}]);
+  assert.equal(el("detail").open,true);
 });
 
 test("删除结果不确定时保留提示，阻止原地重复提交", async () => {

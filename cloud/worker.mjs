@@ -2,6 +2,7 @@ import { admin } from "./admin.mjs";
 
 const MAX_BODY = 128 * 1024;
 const MAX_PLAN = 96 * 1024;
+const MAX_LABELS = 30 * 1024;
 const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(register|verify|rotate|sync|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
 
 function reply(data, status = 200, headers = {}) {
@@ -65,9 +66,8 @@ async function readJson(request) {
   } catch {
     fail();
   }
-  // 每个 JSON 成员名后都有引号和冒号。有效协议字段和值不含内嵌引号。
-  // JSON.parse 会吞掉重复键，原文中的成员数则仍然包含它们。
-  check((source.match(/"\s*:/g) ?? []).length === keyCount);
+  // JSON.parse 会吞掉重复键。先屏蔽转义序列，避免把备注中的转义引号当成成员名结尾。
+  check((source.replace(/\\./g, "_").match(/"\s*:/g) ?? []).length === keyCount);
   return parsed;
 }
 
@@ -103,6 +103,43 @@ function normalize(plan, today) {
   // 校验后的字段全为 ASCII，字节数等于字符串长度。
   if (JSON.stringify(normalized).length > MAX_PLAN) fail(413, "too_large");
   return normalized;
+}
+
+function normalizeLabels(labels, plan) {
+  check(record(labels));
+  if (new TextEncoder().encode(JSON.stringify(labels)).byteLength > MAX_LABELS) fail(413, "too_large");
+  const ids = new Set(plan.accounts.map(a => a.id));
+  const normalized = {};
+  for (const [id, value] of Object.entries(labels)) {
+    check(ids.has(id) && typeof value === "string");
+    // u 模式下代理对作为完整码点处理，仅拒绝孤立代理。
+    check(!/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value));
+    const label = value.trim();
+    check(label.length > 0 && label.length <= 80);
+    normalized[id] = label;
+  }
+  return normalized;
+}
+
+// 只有云端存储和读取视图允许内嵌 label。设备计划独立校验、比较和计量。
+function splitLabels(value) {
+  const labels = Object.create(null);
+  const accounts = value.accounts.map(({ label, ...account }) => {
+    if (label !== undefined) labels[account.id] = label;
+    return account;
+  });
+  return { plan: { ...value, accounts }, labels };
+}
+
+function withLabels(plan, labels) {
+  const accounts = plan.accounts.map(a => labels[a.id] ? { ...a, label: labels[a.id] } : a);
+  return { ...plan, accounts };
+}
+
+function normalizeCloud(value, today) {
+  const { plan, labels } = splitLabels(value);
+  const schedule = normalize(plan, today);
+  return withLabels(schedule, normalizeLabels(labels, schedule));
 }
 
 function hexKey(value) {
@@ -192,17 +229,21 @@ function storage(db, id, digest, device) {
 
 function storedPlan(row, today) {
   try {
-    return normalize(JSON.parse(row.plan), today);
+    return normalizeCloud(JSON.parse(row.plan), today);
   } catch {
     fail(503, "unavailable");
   }
 }
 
 async function sync(store, row, body, today, seen) {
-  fields(body, "revision", "dirty", "plan");
+  const hasLabels = record(body) && Object.hasOwn(body, "labels");
+  const labelWrite = hasLabels && Object.hasOwn(body, "labelsDirty");
+  fields(body, "revision", "dirty", "plan", ...(hasLabels ? ["labels"] : []), ...(labelWrite ? ["labelsDirty"] : []));
+  if (labelWrite) check(typeof body.labelsDirty === "boolean");
   const { revision, dirty } = body;
   check(Number.isSafeInteger(revision) && revision >= 0 && typeof dirty === "boolean");
   const local = normalize(body.plan, today);
+  const labels = hasLabels ? normalizeLabels(body.labels, local) : null;
   const encoded = JSON.stringify(local);
 
   // 读写之间可能有 Agent 提交或设备重试。条件写落空后基于最新值重新判断。
@@ -211,14 +252,17 @@ async function sync(store, row, body, today, seen) {
     // 重置后的空行只能由明确发起首次绑定的设备初始化，重试时也要重新判断。
     if (current === 0 && revision !== 0) return conflict(current);
     const cloud = current ? storedPlan(row, today) : null;
-    const equal = current > 0 && JSON.stringify(cloud) === encoded;
+    const previous = cloud ? splitLabels(cloud) : { plan: null, labels: {} };
+    const equal = current > 0 && JSON.stringify(previous.plan) === encoded;
     const mismatch = current > 0 && (revision > current ||
       (!equal && revision < current && (dirty || revision === 0)));
     // 撤销编辑可能恰好恢复云端原值，仍需推进版本，阻止更早发出的旧请求覆盖撤销。
-    const publish = current === 0 || (revision === current && dirty);
+    // 改名使旧 If-Match 失效。过期请求只拉取计划，设备会在下次同步带上最新备注。
+    const renamed = equal && hasLabels && (body.labelsDirty === true || local.accounts.some(a => labels[a.id] !== previous.labels[a.id]));
+    const publish = current === 0 || (revision === current && (dirty || renamed));
     const next = publish ? current + 1 : current;
-    const plan = publish ? local : cloud;
-    const text = JSON.stringify(plan);
+    const plan = publish ? local : previous.plan;
+    const text = JSON.stringify(publish ? withLabels(local, labels ?? previous.labels) : cloud);
     // 只有设备主动回报同版本、同内容时才确认。返回新计划不表示设备已应用。
     const ack = revision === current && equal ? current : 0;
     const heartbeat = "last_seen = MAX(COALESCE(last_seen, ''), ?), applied_revision = MAX(applied_revision, ?)";
@@ -271,7 +315,7 @@ async function agent(request, store, row, accountId, day, today) {
     check(typeof body.enabled === "boolean");
     target.enabled = body.enabled;
   }
-  const updated = normalize(plan, today);
+  const updated = normalizeCloud(plan, today);
   const text = JSON.stringify(updated);
   // 幂等请求仍须检查版本和令牌。用同一条语句取回写入时的回执，避免返回过时的状态。
   const saved = text === before

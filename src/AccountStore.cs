@@ -265,7 +265,7 @@ internal static class Store {
   if(disk.AutomationEnabled!=live.AutomationEnabled||disk.Accounts.Count!=live.Accounts.Count||Json.Serialize(live.Cloud)!=Json.Serialize(disk.Cloud))return false;
   for(int i=0;i<live.Accounts.Count;i++){
    var a=live.Accounts[i];var b=disk.Accounts[i];
-   if(a.Id!=b.Id||a.ApiAccount!=b.ApiAccount||a.Enabled!=b.Enabled||a.Time!=b.Time||
+   if(a.Id!=b.Id||a.ApiAccount!=b.ApiAccount||(live.Cloud!=null&&live.Cloud.ShareLabels==true&&a.Label!=b.Label)||a.Enabled!=b.Enabled||a.Time!=b.Time||
       a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||a.Plans.Count!=b.Plans.Count)return false;
    foreach(var entry in b.Plans){
     string current;
@@ -298,7 +298,7 @@ internal static class Store {
    string payload=Json.Serialize(fields);
    ParseSettings(payload);
    AtomicWrite(path,payload,true);
-   bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken||config.Cloud.ProtectedAgent!=binding.ProtectedAgent||config.Cloud.ProtectedEnrollment!=binding.ProtectedEnrollment;
+   bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken||config.Cloud.ProtectedAgent!=binding.ProtectedAgent||config.Cloud.ProtectedEnrollment!=binding.ProtectedEnrollment||config.Cloud.ShareLabels!=binding.ShareLabels||config.Cloud.LabelDigest!=binding.LabelDigest;
    config.Cloud=binding;
    // Do not restore old device credentials or a pre-enrollment schedule on normal backup recovery.
    if(changedIdentity){

@@ -223,7 +223,7 @@
       <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto"><StackPanel>
      <Border Background="White" BorderBrush="#E1E7EF" BorderThickness="1" CornerRadius="14" Padding="18"><StackPanel>
       <Grid><TextBlock x:Name="EditorTitle" FontSize="16" FontWeight="SemiBold"/><TextBlock x:Name="EditState" HorizontalAlignment="Right" Foreground="#A17231" FontSize="12" VerticalAlignment="Center"/></Grid>
-      <TextBlock Text="账号名称 / 备注" Style="{StaticResource FieldLabel}"/><TextBox x:Name="AccountLabel" MaxLength="80" AutomationProperties.Name="账号名称或备注"/><TextBlock Text="备注仅在本机显示，用于区分账号。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+      <TextBlock Text="账号名称 / 备注" Style="{StaticResource FieldLabel}"/><TextBox x:Name="AccountLabel" MaxLength="80" AutomationProperties.Name="账号名称或备注"/><TextBlock Text="备注默认仅本机可见。可在「云端同步」开启共享，请勿填写学号或密码。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
       <Grid>
        <Grid.ColumnDefinitions>
        <ColumnDefinition Width="*"/>
@@ -290,8 +290,11 @@
        </Border>
        <Border Background="White" BorderBrush="#E1E7EF" BorderThickness="1" CornerRadius="14" Padding="16,11">
         <StackPanel>
-         <CheckBox x:Name="CloudEnabled" Content="启用云端同步" FontSize="16" FontWeight="SemiBold" VerticalContentAlignment="Center" Padding="6,0,0,0"/>
-         <TextBlock Text="只同步匿名计划（账号 ID、开关、默认时间和日期安排），不含登录凭据、位置或签到记录。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+         <WrapPanel>
+          <CheckBox x:Name="CloudEnabled" Content="启用云端同步" FontSize="16" FontWeight="SemiBold" VerticalContentAlignment="Center" Padding="6,0,0,0" Margin="0,0,28,0"/>
+          <CheckBox x:Name="ShareLabels" Content="同步账号备注" FontSize="15" VerticalContentAlignment="Center" Padding="6,0,0,0" ToolTip="绑定设备后可开启。更改立即保存，关闭后下次成功同步将清除云端备注。"/>
+         </WrapPanel>
+         <TextBlock Text="默认同步匿名计划。开启备注同步后，管理后台和 Agent 也能看到你填写的备注。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
          <TextBlock Text="启用后，断网或未确认最新计划时暂缓自动签到，手动签到不受影响。" Style="{StaticResource Hint}" Foreground="#805519"/>
          <StackPanel x:Name="CloudFields">
           <TextBlock Text="HTTPS 服务地址" Style="{StaticResource FieldLabel}" Margin="0,8,0,4"/>

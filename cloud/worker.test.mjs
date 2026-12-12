@@ -70,8 +70,8 @@ function api(t) {
     return { status: response.status, result };
   }
   const get = () => call(base + "/plan");
-  const sync = (revision = 0, dirty = false, plan = sample()) =>
-    call(base + "/sync", { method: "POST", token: device, body: { revision, dirty, plan } });
+  const sync = (revision = 0, dirty = false, plan = sample(), labels) =>
+    call(base + "/sync", { method: "POST", token: device, body: { revision, dirty, plan, labels } });
   const write = (path, match, body, method = "PUT") => call(base + path, { method, body, match });
   return { call, get, sync, write, db, DB };
 }
@@ -484,4 +484,116 @@ test("用户撤销后即使内容相同也要推进版本，阻止超时的旧�
   assert.equal(view.appliedRevision, 4);
   assert.equal(view.revision, 4);
   assert.deepEqual(view.plan, paused);
+});
+
+test("备注仅在云端视图展示，改名推进版本、重试幂等，旧版本不能写入或回滚名称", async t => {
+  const { sync, get, write } = api(t);
+  const name = '甲 "名":\\": 😀';
+  const old = { [aid]: "  " + name + " " }, renamed = { [aid]: "😀".repeat(40) };
+  const plan = sample();
+  assert.deepEqual((await sync(0, false, plan, old)).result, { revision: 1, plan });
+  assert.deepEqual((await get()).result.plan.accounts[0], { ...plan.accounts[0], label: name });
+  const changed = { status: 200, result: { revision: 2, plan } };
+  assert.deepEqual(await sync(1, false, plan, renamed), changed);
+  assert.deepEqual(await sync(1, false, plan, renamed), changed);
+  assert.deepEqual(await sync(0, true, plan, old), changed);
+  assert.deepEqual(await sync(1, false, plan, {}), changed);
+  assert.equal((await get()).result.appliedRevision, 1);
+  assert.deepEqual(await write(day, 1, { skip: true }), {
+    status: 409, result: { error: "conflict", revision: 2 },
+  });
+  assert.deepEqual(await sync(2, false, plan, renamed), changed);
+  assert.equal((await get()).result.appliedRevision, 2);
+  const updated = await write(day, 2, { skip: true });
+  assert.equal(updated.result.plan.accounts[0].label, renamed[aid]);
+  assert.deepEqual(await get(), updated);
+  assert.equal((await write(day, 3, { skip: true })).result.revision, 3);
+  const cloud = sample({ "2028-02-29": "skip" });
+  assert.deepEqual((await sync(2, false, plan, old)).result, { revision: 3, plan: cloud });
+  assert.equal((await get()).result.plan.accounts[0].label, renamed[aid]);
+  assert.equal((await sync(3, false, cloud, {})).result.revision, 4);
+  assert.deepEqual((await get()).result.plan, cloud);
+});
+
+test("取消分享即使恢复原值也推进版本，迟到请求不能重新上传备注", async t => {
+  const { sync, get, call } = api(t);
+  await sync();
+  const save = fields => call(base + "/sync", post(device, { revision: 1, dirty: false, plan: sample(), ...fields }));
+  assert.deepEqual(await save({ labelsDirty: true }), invalid);
+  assert.deepEqual(await save({ labels: {}, labelsDirty: 1 }), invalid);
+  assert.deepEqual((await save({ labels: {}, labelsDirty: true })).result, { revision: 2, plan: sample() });
+  assert.equal((await save({ labels: { [aid]: "迟到" }, labelsDirty: true })).result.revision, 2);
+  assert.equal((await get()).result.plan.accounts[0].label, undefined);
+});
+
+test("旧设备按 ID 保留备注，删除后重新加入不会恢复旧名，显式映射全量替换", async t => {
+  const { sync, get } = api(t);
+  const a = sample().accounts[0], b = { ...a, id: "b".repeat(32) }, c = { ...a, id: "c".repeat(32) };
+  const pair = { enabled: true, accounts: [a, b] };
+  const labels = { [a.id]: "甲", [b.id]: "乙" };
+  assert.equal((await sync(0, true, pair, labels)).status, 200);
+  const replacement = { enabled: true, accounts: [b, c] };
+  assert.deepEqual((await sync(1, true, replacement)).result, { revision: 2, plan: replacement });
+  assert.deepEqual((await get()).result.plan.accounts, [{ ...b, label: "乙" }, c]);
+  assert.equal((await sync(2, true, pair)).result.revision, 3);
+  assert.deepEqual((await get()).result.plan.accounts, [a, { ...b, label: "乙" }]);
+  assert.equal((await sync(3, false, pair, { [aid]: "新甲" })).result.revision, 4);
+  assert.deepEqual((await get()).result.plan.accounts, [{ ...a, label: "新甲" }, b]);
+});
+
+test("改名与计划并发时拉取最新计划，下一心跳补发备注，失败的条件写不能覆盖新名称", async t => {
+  const { sync, get, write, DB } = api(t);
+  const labels = { [aid]: "甲" }, renamed = { [aid]: "乙" };
+  await sync(0, false, sample(), labels);
+  DB.beforeWrite = () => write(day, 1, { skip: true });
+  const cloud = sample({ "2028-02-29": "skip" });
+  assert.deepEqual((await sync(1, false, sample(), renamed)).result, { revision: 2, plan: cloud });
+  assert.deepEqual((await sync(2, false, cloud, renamed)).result, { revision: 3, plan: cloud });
+  DB.beforeWrite = () => sync(3, false, cloud, labels);
+  assert.equal((await write(day, 3, undefined, "DELETE")).status, 409);
+  DB.beforeWrite = () => sync(4, false, cloud, renamed);
+  assert.deepEqual((await sync(4, false, cloud, {})).result, { revision: 5, plan: cloud });
+  assert.equal((await sync(4, true, sample(), {})).status, 409);
+  assert.equal((await sync(6, false, cloud, {})).status, 409);
+  assert.deepEqual((await get()).result.plan.accounts, [{ ...cloud.accounts[0], label: "乙" }]);
+});
+
+test("拒绝无效备注、重复键、内嵌备注和非计划 ID，Agent 无权写备注", async t => {
+  const { sync, get, call, write, db } = api(t);
+  for (const labels of [null, [], "x", { [aid.toUpperCase()]: "x" }, { ["b".repeat(32)]: "x" },
+    { ["__proto__"]: "x" }, ...[null, [], {}, false, 1, " ", "\t甲", "甲\n", "a\0b", "甲\x7f", "a\u0080",
+      "\u061c甲", "\u200e甲", "\u202e甲", "\u2069甲", "\ud800", "甲\udfff", "😀".repeat(40) + "a"]
+      .map(value => ({ [aid]: value }))])
+    assert.deepEqual(await sync(0, false, sample(), labels), invalid);
+  const plan = sample();
+  const json = JSON.stringify({ revision: 0, dirty: false, plan, labels: { [aid]: "乙" } });
+  for (const malformed of [json.replace('"labels"', '"labels":{},"l\\u0061bels"'),
+    json.replace('"乙"', '"甲","' + aid + '":"乙"'), json.replace('"labels"', '"extra":0,"labels"')])
+    assert.deepEqual(await call(base + "/sync", post(device, malformed)), invalid);
+  plan.accounts[0].label = "甲";
+  assert.deepEqual(await sync(0, false, plan, {}), invalid);
+  assert.equal((await get()).status, 404);
+  await sync();
+  assert.deepEqual(await write(account + "/automation", 1, { enabled: true, label: "乙" }), invalid);
+  plan.accounts[0].label = "\u202e甲";
+  db.prepare("UPDATE devices SET plan=?").run(JSON.stringify(plan));
+  assert.deepEqual(await get(), { status: 503, result: { error: "unavailable" } });
+});
+
+test("备注映射单独按 UTF-8 限 30 KiB，不占原计划 96 KiB 配额", async t => {
+  const { sync, get } = api(t);
+  const accounts = Array.from({ length: 1000 }, (_, i) => ({
+    ...sample().accounts[0], id: (i + 1).toString(16).padStart(32, "0"),
+  }));
+  const plan = { enabled: true, accounts };
+  const labels = Object.fromEntries(accounts.slice(0, 110).map(a => [a.id, "甲".repeat(80)]));
+  labels[accounts[110].id] = "乙".repeat(33) + "xx";
+  assert.equal(Buffer.byteLength(JSON.stringify(labels)), 30 * 1024);
+  assert.deepEqual((await sync(0, false, plan, labels)).result, { revision: 1, plan });
+  const stored = (await get()).result.plan;
+  assert.ok(Buffer.byteLength(JSON.stringify(stored)) > 96 * 1024);
+  assert.equal(stored.accounts[0].label, "甲".repeat(80));
+  labels[accounts[110].id] += "x";
+  assert.equal((await sync(1, false, plan, labels)).status, 413);
+  assert.equal((await get()).result.revision, 1);
 });

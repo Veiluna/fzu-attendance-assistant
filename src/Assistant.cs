@@ -201,7 +201,8 @@ class MainController {
   engine.AutoAllowed=()=>cloud.Ready;
   Action loadCloud=delegate{
    var binding=config.Cloud;
-   ui.LoadCloud(binding!=null,binding==null?"":binding.Url,binding==null?"school-pc":binding.Device,binding!=null&&!String.IsNullOrEmpty(binding.ProtectedToken),binding!=null&&(binding.Enrolling||!String.IsNullOrEmpty(binding.ProtectedAgent)));
+   ui.LoadCloud(binding!=null,binding==null?"":binding.Url,binding==null?"school-pc":binding.Device,binding!=null&&!String.IsNullOrEmpty(binding.ProtectedToken),binding!=null&&(binding.Enrolling||!String.IsNullOrEmpty(binding.ProtectedAgent)),
+    binding!=null&&binding.ShareLabels==true,binding!=null&&(binding.Enrolling||binding.Rebind));
    if(binding!=null&&binding.Enrolling)ui.CloudStatus("请在「设备与密钥」中恢复未完成的操作。",false);
   };
   ui.Find<System.Windows.Controls.Button>("ManageDevice").Click+=delegate{
@@ -211,6 +212,7 @@ class MainController {
    finally{managingDevice=false;cloud.EndManagement();loadCloud();}
   };
   ui.SaveCloud=(enabled,url,id,key)=>{if(cloud.Configure(enabled,url,id,key))loadCloud();};
+  ui.SaveLabelSharing=cloud.SetLabelSharing;
   ui.SyncCloud=async choice=>{await cloud.Poll(choice);};
   loadCloud();
   ui.AccountSaved=async account=>{await engine.ScheduleSaved(account);};

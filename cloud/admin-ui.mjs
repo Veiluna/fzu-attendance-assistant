@@ -26,7 +26,7 @@ export const html = `<!doctype html>
       </svg>
       <i class="mainIcon">${cloud}</i><i class="left">${device}</i><i class="right">${key}</i><i class="bottom">${icon("m5 12 5 5 9-10")}</i>
     </div>
-    <h1>云端设备管理</h1><p>为新设备签发授权码，查看匿名计划和同步进度。</p>
+    <h1>云端设备管理</h1><p>为新设备签发授权码，查看账号计划和同步进度。</p>
   </div>
   <div class="access">
     <h2>管理员登录</h2>
@@ -74,7 +74,16 @@ export const html = `<!doctype html>
     <p id="info"></p>
     <label for="note">设备备注（最多 60 字）</label>
     <div class="row"><input id="note" maxlength="60" autocomplete="off" spellcheck="false" placeholder="请勿填写个人信息"><button id="saveNote">保存备注</button></div>
-    <h3>匿名计划</h3><div id="plan"></div>
+    <h3>账号计划</h3><p id="plan"></p>
+    <div id="accountTools" hidden>
+      <small>序号按当前计划排列。要显示备注，请在助手「云端同步」中勾选「同步账号备注」。</small>
+      <div class="row">
+        <input type="search" id="accountSearch" aria-label="搜索当前设备的账号备注或匿名 ID" placeholder="搜索账号备注或匿名 ID" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <button id="clearAccountSearch" aria-label="清除账号搜索" hidden>清除</button>
+      </div>
+      <small id="accountCount" role="status"></small>
+    </div>
+    <div id="accounts"></div>
     <p id="detailMessage" class="message" role="status"></p>
   </div>
   <div class="row foot"><button id="toggle"></button><button id="reset">重置密钥</button><button id="delete" class="danger">删除设备</button></div>
@@ -115,10 +124,12 @@ export const js = String.raw`
   const versioned = item => validId(item?.id) && typeof item.stamp === "string" && item.stamp.length > 0;
   const validDevice = item => versioned(item) && typeof item.disabled === "boolean" && typeof item.note === "string";
   const validAccount = a => typeof a?.id === "string" && typeof a.enabled === "boolean" &&
+    (a.label === undefined || (typeof a.label === "string" && a.label.trim() &&
+      a.label.length <= 80 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(a.label))) &&
     typeof a.time === "string" && a.plans && typeof a.plans === "object";
   const idle = 15 * 60 * 1000;
   let remembered = false;
-  let token = "", devices = [], selected, operation, generation = 0, pending, timer, deadline;
+  let token = "", devices = [], accounts = [], selected, operation, generation = 0, pending, timer, deadline;
   const dialogs = ["action","detail"];
   function clearAction() {
     operation = null;
@@ -131,8 +142,11 @@ export const js = String.raw`
   function clearDetail() {
     selected = null;
     $("note").value = "";
-    $("plan").replaceChildren();
-    for (const id of ["deviceId","info","detailMessage"]) text(id);
+    accounts = [];
+    $("accountSearch").value = "";
+    $("accountTools").hidden = $("clearAccountSearch").hidden = true;
+    $("accounts").replaceChildren();
+    for (const id of ["deviceId","info","plan","accountCount","detailMessage"]) text(id);
     $("detail").close();
   }
   function exit(reason = "") {
@@ -407,29 +421,50 @@ export const js = String.raw`
     }
   };
 
+  function drawAccounts() {
+    const input = $("accountSearch").value;
+    const query = input.trim().toLowerCase();
+    $("clearAccountSearch").hidden = !input;
+    const rows = [];
+    for (const [index,account] of accounts.entries()) {
+      const name = account.label?.trim() || "账号 "+(index+1);
+      if (!name.toLowerCase().includes(query) && !account.id.toLowerCase().includes(query)) continue;
+      const entry = node("div","","account");
+      const heading = node("div","","row accountHeading");
+      heading.append(node("strong",name,"accountName"),
+        node("span",account.label ? "序号 "+(index+1) : "无备注","accountIndex"));
+      entry.append(heading,node("p",(account.enabled ? "已开启" : "已关闭")+" · 默认时间 "+account.time));
+      for (const [day, value] of Object.entries(account.plans).sort()) {
+        entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)));
+      }
+      const full = node("details","");
+      const code = node("code","");
+      full.append(node("summary","核对匿名 ID"),code);
+      full.ontoggle = () => { code.textContent = full.open ? account.id : ""; };
+      entry.append(full);
+      rows.push(entry);
+    }
+    $("accounts").replaceChildren(...rows);
+    text("accountCount",!query ? "" : rows.length ? "匹配 "+rows.length+" 个账号" : "没有匹配的账号，请更换关键词。");
+  }
+  $("accountSearch").oninput = drawAccounts;
+  $("clearAccountSearch").onclick = () => {
+    $("accountSearch").value = "";
+    drawAccounts();
+    $("accountSearch").focus();
+  };
   function showDetail({device,plan}) {
     selected = device;
     text("deviceId",device.id);
     text("info",(device.disabled ? "已禁用" : "已启用")+" · 最近联系（北京时间）"+time(device.lastSeen));
     $("note").value = device.note || "";
     text("toggle",device.disabled ? "恢复同步" : "禁用设备");
-    $("plan").replaceChildren();
-    if (!plan) $("plan").append(node("p","设备尚未上传计划。"));
-    else {
-      $("plan").append(node("p","自动签到总开关"+(plan.enabled ? "已开启" : "已关闭")+" · "+plan.accounts.length+" 个账号 · 北京时间"));
-      $("plan").append(node("small","序号按当前计划排列。可在助手中悬停账号名称，核对匿名 ID。"));
-      for (const [index,account] of plan.accounts.entries()) {
-        const entry = node("div","","account");
-        const full = node("details","");
-        full.append(node("summary","查看完整匿名账号 ID"),node("code",account.id));
-        entry.append(node("strong","账号 "+(index+1)+" · ID 尾号 "+account.id.slice(-6)),
-          node("p",(account.enabled ? "已开启" : "已关闭")+" · 默认时间 "+account.time),full);
-        for (const [day, value] of Object.entries(account.plans).sort()) {
-          entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)));
-        }
-        $("plan").append(entry);
-      }
-    }
+    accounts = plan?.accounts ?? [];
+    text("plan",plan ? "自动签到总开关"+(plan.enabled ? "已开启" : "已关闭")+" · "+accounts.length+" 个账号 · 北京时间"
+      : "设备尚未上传计划。");
+    $("accountTools").hidden = !accounts.length;
+    $("accountSearch").value = "";
+    drawAccounts();
     $("detail").showModal();
   }
   $("saveNote").onclick = () => {
@@ -586,8 +621,6 @@ label{display:block;margin:18px 0 7px;font-size:14px;font-weight:600}
 .access small{margin-top:16px}
 .access .remember{align-self:flex-start;font-size:14px;cursor:pointer;color:#27446b;margin:14px 0 0}
 .access .remember input[type=checkbox]{width:18px;height:18px;min-height:18px;flex:0 0 18px;margin:0;padding:0}
-.account summary{cursor:pointer;color:#1457cf;font-size:13px;margin-top:4px}
-.account code{display:block;user-select:all;margin-top:5px;font-size:13px}
 #importKey{border:1px dashed #8cafe0;color:var(--blue);background:#f6faff}
 #panel{padding:38px 0 64px}
 .title,.heading,.pairing{justify-content:space-between;flex-wrap:wrap}
@@ -618,7 +651,14 @@ dialog .heading{border-bottom:1px solid var(--line)}
 dialog .heading button{padding:6px;min-height:32px;border:none}
 .content{padding:20px 24px}
 .identifier{display:block;margin-bottom:6px}.identifier:empty{display:none}
+#accountTools .row{margin-top:12px}
+#accountCount:not(:empty){margin-top:8px}
 .account{padding:12px;background:#f5f8fc;border-radius:10px;margin-top:8px;font-size:14px}
+.accountHeading{justify-content:space-between;align-items:flex-start;margin-bottom:4px}
+.accountName{min-width:0;unicode-bidi:isolate;font-size:16px}
+.accountIndex{flex:none;color:var(--blue);background:#e4efff;border-radius:6px;font-size:13px;padding:2px 8px}
+.account summary{cursor:pointer;color:var(--blue);font-size:14px;padding-top:6px}
+.account code{display:block;user-select:all;margin-top:5px;font-size:13px}
 .foot{justify-content:flex-end;border-top:1px solid var(--line);flex-wrap:wrap}
 @media(max-width:850px){
   #login{grid-template-columns:1fr;max-width:490px;margin-top:24px}
@@ -637,5 +677,6 @@ dialog .heading button{padding:6px;min-height:32px;border:none}
   #search{max-width:none}.time:before{content:"最近联系（北京） "}.pairing span{order:3;width:100%}
   .welcome{padding:16px}.welcome p{display:none}.access{padding:21px}.art{width:140px}
   input{font-size:16px}
+  .account summary{padding-block:9px;margin-bottom:-6px}
 }
 `;

@@ -1,15 +1,67 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace FzuAttendance {
 static class CloudTests {
  static void Check(bool ok,string name){if(!ok)throw new Exception("云同步："+name);}
- internal static async Task Run(string root){
+ static async Task Labels(string root){
   Store.SetTestRoot(root);
+  var c=new Config();
+  var a=new Account{ApiAccount="student-009",Label="  测试 \"组\": 😀 ",Enabled=true,Time="21:10"};
+  var b=new Account{ApiAccount="student-010",Label="同学 student-009",Enabled=false,Time="21:45"};
+  c.Accounts.Add(a);c.Accounts.Add(b);Store.Save(c);
+  var sync=new CloudSync(c,()=>false,()=>{},(msg,conflict)=>{});
+  Check(!sync.SetLabelSharing(true),"未绑定不允许分享");
+  Check(sync.Configure(true,"https://sync.example.org","room",new string('a',64)),"绑定");
+  Dictionary<string,object> last=null;
+  string payload="";
+  int rev=1,count=0;
+  sync.Send=(binding,body)=>{
+   count++;payload=body;
+   last=(Dictionary<string,object>)Store.Json.DeserializeObject(body);
+   return Task.FromResult(new CloudResponse(200,Store.Json.Serialize(new{revision=rev,plan=last["plan"]})));
+  };
+  await sync.Poll("normal");
+  Check(!last.ContainsKey("labels")&&!payload.Contains("student-")&&!payload.Contains("测试")&&sync.Ready,"未授权兼容旧协议");
+  Check(sync.SetLabelSharing(true)&&Store.Read().Cloud.ShareLabels==true,"授权限定当前绑定并持久化");
+  rev++;count=0;await sync.Poll("normal");
+  var labels=(Dictionary<string,object>)last["labels"];
+  Check(count==2&&sync.Ready&&labels.Count==1&&(string)labels[a.Id]=="测试 \"组\": 😀"&&!payload.Contains("student-"),"单独传输合法备注并确认新版，排除登录名");
+  Check(!((bool)last["dirty"])&&!Store.Json.Serialize(last["plan"]).Contains("测试"),"备注不覆盖计划");
+  b.Label=a.Label;Store.Save(c);rev++;await sync.Poll("normal");
+  Check(((Dictionary<string,object>)last["labels"]).Count==2,"同名仍用不同 ID");
+  a.Label="";b.Label="中文别名";Store.Save(c);rev++;await sync.Poll("normal");
+  labels=(Dictionary<string,object>)last["labels"];
+  Check(labels.Count==1&&(string)labels[b.Id]=="中文别名"&&!payload.Contains("测试"),"修改及清空备注");
+  rev++;
+  foreach(string bad in new[]{"a\u0080","\uFEFF \uFEFF \uFEFF","x\u202ey",new string('x',81),"abc\nx",new string('a',64),"STUDENT-010"}){
+   b.Label=bad;Store.Save(c);await sync.Poll("normal");
+   Check(((Dictionary<string,object>)last["labels"]).Count==0,"不上传不安全的备注");
+  }
+  b.Label="张三";Store.Save(c);
+  var send=sync.Send;
+  sync.Send=(binding,body)=>{throw new IOException();};
+  await sync.Poll("normal");
+  Check(Store.Read().Cloud.LabelDigest=="pending","发送前记录未确认的备注");
+  bool barrier=false;
+  sync.Send=(binding,body)=>{
+   var sent=(Dictionary<string,object>)Store.Json.DeserializeObject(body);
+   if((bool)sent["labelsDirty"]&&!(bool)sent["dirty"]&&((Dictionary<string,object>)sent["labels"]).Count==0)barrier=true;
+   return send(binding,body);
+  };
+  Check(sync.SetLabelSharing(false),"取消分享");rev++;await sync.Poll("normal");
+  Check(barrier&&!(bool)last["labelsDirty"]&&sync.Ready,"撤销未决改名后等待云端推进版本");
+  Check(((Dictionary<string,object>)last["labels"]).Count==0&&!payload.Contains("张三")&&Store.Read().Cloud.ShareLabels==false,"关闭后清空远端，不删除本机备注");
+  Check(sync.SetLabelSharing(true)&&sync.Configure(true,"https://other.example.org","room2",new string('b',64))&&Store.Read().Cloud.ShareLabels==null,"切换设备不继承授权");
+ }
+ internal static async Task Run(string root){
   DateTime now=new DateTime(2026,12,12,20,59,59);
   Store.Clock=()=>now;
   try{
+   await Labels(root+"-labels");
+   Store.SetTestRoot(root);
    var config=new Config();
    var a=new Account{ApiAccount="secret-login",ApiSecret="private-secret",FixedPosition="private-position",Label="private-label",Time="21:00",Enabled=true};
    config.Accounts.Add(a);Store.Save(config);

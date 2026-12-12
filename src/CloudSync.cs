@@ -15,6 +15,9 @@ public sealed class CloudBinding {
  public long Revision;
  public long PendingRevision,ConflictRevision;
  public bool Rebind;
+ // null keeps the legacy protocol until the user explicitly opts in on this binding.
+ public bool? ShareLabels;
+ public string LabelDigest="";
  public string ProtectedAgent="",ProtectedEnrollment="";
  internal bool Enrolling{get{return !String.IsNullOrEmpty(ProtectedEnrollment);}}
  internal string Seal(string role,string text){
@@ -143,6 +146,39 @@ internal sealed class CloudSync {
    return true;
   }catch{status("保存失败，请检查 HTTPS 地址、设备 ID、密钥和本地配置。",conflict>0);return false;}
  }
+ internal bool SetLabelSharing(bool enabled){
+  var old=config.Cloud;
+  if(running||managing||blocked()||old==null||old.Enrolling||old.Rebind||String.IsNullOrEmpty(old.ProtectedToken)){
+   status("请等待同步完成并确认设备已绑定，再更改备注同步。",conflict>0);return false;
+  }
+  var updated=old.Copy();updated.ShareLabels=enabled;
+  try{Store.SaveCloud(config,updated,null);}
+  catch{status("同步选项未保存，请检查本机配置。",conflict>0);return false;}
+  next=DateTime.MinValue;confirmed=false;failures=0;
+  status(conflict>0?"解决计划冲突后将更新云端备注。":enabled?"已开启，等待同步账号备注。":"已关闭，等待清除云端备注。",conflict>0);
+  return true;
+ }
+ static Dictionary<string,string> Labels(Config c,bool share,out string notice){
+  notice="";
+  var labels=new Dictionary<string,string>();
+  if(!share)return labels;
+  var logins=c.Accounts.Select(a=>(a.ApiAccount??"").Trim()).Where(s=>s.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+  var strict=new UTF8Encoding(false,true);
+  foreach(var a in c.Accounts){
+   string value=(a.Label??"").Trim();
+   while(value.Length>0&&(value[0]=='\uFEFF'||value[value.Length-1]=='\uFEFF'))value=value.Trim('\uFEFF').Trim();
+   if(value.Length==0)continue;
+   bool safe=value.Length<=80&&!Regex.IsMatch(value,@"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|[0-9A-Fa-f]{64}")&&
+    !logins.Any(login=>value.IndexOf(login,StringComparison.OrdinalIgnoreCase)>=0);
+   try{if(safe)strict.GetByteCount(value);}catch(EncoderFallbackException){safe=false;}
+   if(safe)labels.Add(a.Id,value);
+   else notice=" · 已略过包含登录名、疑似密钥或格式无效的备注";
+  }
+  if(Encoding.UTF8.GetByteCount(Store.Json.Serialize(labels))>30*1024){
+   labels.Clear();notice=" · 备注总量超限，仅同步计划并清空云端备注";
+  }
+  return labels;
+ }
  static string Day(DateTime day){return day.ToString("yyyy-MM-dd",Inv);}
  static object Plan(Config c,string cutoff){
   return new{enabled=c.AutomationEnabled,accounts=c.Accounts.Select(a=>new{
@@ -215,7 +251,7 @@ internal sealed class CloudSync {
   var binding=config.Cloud;
   try{
    long proposed=choice=="normal"?Math.Max(binding.PendingRevision,binding.Revision):conflict;
-   for(int attempt=0;attempt<2;attempt++){
+   for(int attempt=0;attempt<(binding.ShareLabels.HasValue?3:2);attempt++){
     var sent=Store.Now();
     string before=Digest(config),today=Day(sent);
     bool dirty=choice=="local"||(choice=="normal"&&(binding.PendingRevision>0||(binding.Revision>0&&binding.Digest!=before)));
@@ -226,7 +262,20 @@ internal sealed class CloudSync {
     }else if(!Store.SaveAutomation(config,null,config.AutomationEnabled,null,false)){
      Wait("本地配置已被其他程序修改，请重新打开助手。");return;
     }
-    string body=Store.Json.Serialize(new{revision=proposed,dirty=dirty,plan=Plan(config,today)});
+    string notice="",body,labelDigest=null;
+    bool writingLabels=false;
+    var outgoing=Plan(config,today);
+    if(binding.ShareLabels.HasValue){
+     var labels=Labels(config,binding.ShareLabels.Value,out notice);
+     using(var sha=SHA256.Create())labelDigest=Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(Store.Json.Serialize(labels))));
+     writingLabels=binding.LabelDigest!=labelDigest;
+     // Persist uncertainty before sending. An undo must fence off late writes even after restart.
+     if(writingLabels&&binding.LabelDigest!="pending"){
+      var pending=binding.Copy();pending.LabelDigest="pending";
+      Store.SaveCloud(config,pending,null);binding=pending;
+     }
+     body=Store.Json.Serialize(new{revision=proposed,dirty=dirty,plan=outgoing,labels=labels,labelsDirty=writingLabels});
+    }else body=Store.Json.Serialize(new{revision=proposed,dirty=dirty,plan=outgoing});
     var response=await Send(binding,body);
     if(config.Cloud!=binding)return;
     var received=Store.Now();
@@ -262,9 +311,10 @@ internal sealed class CloudSync {
     if(dirty&&differs){
      Conflict(binding,rev,"本机修改未获确认，请核对两端计划。");return;
     }
-    bool acknowledged=proposed==rev&&before==digest;
+    bool acknowledged=!writingLabels&&proposed==rev&&before==digest;
     if(binding.ConflictRevision>0||binding.PendingRevision>0||binding.Revision!=rev||before!=digest||binding.Digest!=digest){
      var updated=binding.Copy();updated.Revision=rev;updated.Digest=digest;updated.PendingRevision=0;updated.ConflictRevision=0;
+     if(writingLabels&&rev>proposed)updated.LabelDigest=labelDigest;
      Store.SaveCloud(config,updated,plan);binding=updated;
      if(before!=digest)changed();
     }
@@ -272,7 +322,7 @@ internal sealed class CloudSync {
     if(acknowledged){
      verified=sent;confirmed=true;confirmedDigest=digest;failures=0;
      next=expiry;
-     status("已同步 · 版本 "+rev+" · 北京时间 "+verified.ToString("HH:mm:ss",Inv),false);return;
+     status("已同步 · 版本 "+rev+" · 北京时间 "+verified.ToString("HH:mm:ss",Inv)+notice,false);return;
     }
    }
    Wait("计划已保存，正在等待下一次确认。");
