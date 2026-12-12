@@ -12,7 +12,62 @@ static class DashboardTests {
  static int checks;
  static void Require(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void Click(Dashboard view,string name){view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
- public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();CloudSettings();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();CloudSettings();ScopeNavigation();AccountOverflow();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ static void AccountOverflow(){
+  Store.Clock=delegate{return new DateTime(2027,5,7,22,0,0);};
+  var accounts=Enumerable.Range(1,10).Select(i=>new Account{Label="测试账号"+i+new string('长',45),ApiAccount="offline-wide-"+i}).ToList();
+  var config=new Config{Accounts=accounts,SelectedId=accounts.Last().Id};
+  var view=new Dashboard(config);
+  view.Persist=delegate{};
+  try{
+   view.Width=view.MinWidth;view.Height=view.MinHeight;
+   view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();view.UpdateLayout();
+   var list=view.Find<ListBox>("AccountsList");
+   view.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,new Action(delegate{}));
+   var selected=(ListBoxItem)list.SelectedItem;
+   var left=selected.TranslatePoint(new Point(),list).X;
+   Require(left>=-1&&left+selected.ActualWidth<=list.ActualWidth+1,"账号过多时滚动至当前账号");
+   Require(view.Find<System.Windows.Controls.Primitives.UniformGrid>("CalendarGrid").Rows==6&&view.Find<ScrollViewer>("CalendarScroll").ScrollableHeight<0.5,"账号栏溢出仍完整显示六周月历");
+   Click(view,"SettingsNav");view.UpdateLayout();
+   var save=view.Find<Button>("SaveAccount");
+   Require(save.IsVisible&&save.TranslatePoint(new Point(0,save.ActualHeight),view.Root).Y<view.Root.ActualHeight,"小窗口设置页无需滚动即可保存");
+   Click(view,"AddAccount");view.UpdateLayout();
+   Require(list.SelectedIndex==-1&&!view.Find<Button>("CheckNow").IsEnabled&&view.Find<TextBlock>("EditorTitle").Text=="新增账号","新增时取消旧选择并禁用签到");
+  }finally{view.Close();}
+ }
+ static void ScopeNavigation(){
+  var a=new Account{Label="甲",ApiAccount="offline-nav-a"};
+  var b=new Account{Label="乙",ApiAccount="offline-nav-b"};
+  var config=new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id};
+  var view=new Dashboard(config);view.Persist=delegate{};
+  try{
+   view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();view.UpdateLayout();
+   var tabs=view.Find<TabControl>("MainTabs");
+   var list=view.Find<ListBox>("AccountsList");
+   var pages=new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav"};
+   for(int i=0;i<pages.Length;i++){
+    var nav=view.Find<Button>(pages[i]);
+    Require(nav!=null&&nav.IsVisible&&nav.IsTabStop,"四个分组入口均可见并支持键盘");
+    Click(view,pages[i]);view.UpdateLayout();
+    Require(pages.Select(n=>view.Find<Button>(n)).Single(button=>((Border)button.Template.FindName("Indicator",button)).Visibility==Visibility.Visible)==nav,"只有活动页面的分组入口高亮");
+    Require(tabs.SelectedIndex==i&&view.Find<TextBlock>("PageTitle").Text==(string)((TabItem)tabs.Items[i]).Header,"导航和标题一致");
+    Require(view.Find<TextBlock>("ScopeLabel").Text==(i<2?"当前账号":"全局"),"页头显示作用范围");
+    foreach(string name in new[]{"AccountsList","AddAccount","CurrentAccount","PlanState","Probe","CheckNow"})
+     Require(view.Find<FrameworkElement>(name).IsVisible==(i<2),"全局页隐藏账号选择、状态和操作 "+name);
+    if(i==0)list.SelectedIndex=1;
+    if(i==1)Require(view.Find<TextBlock>("CurrentAccount").Text==b.Label,"账号页共用所选账号");
+    if(i>=2)Require(view.Find<TextBlock>("GlobalHint").Text.Contains("所有账号"),"全局页明确覆盖所有账号");
+   }
+   view.Find<CheckBox>("CloudEnabled").IsChecked=true;
+   view.Ask=delegate{return MessageBoxResult.Cancel;};Click(view,"CalendarNav");view.UpdateLayout();
+   Require(tabs.SelectedIndex==3&&!list.IsVisible&&view.Find<TextBlock>("ScopeLabel").Text=="全局","取消离开同步页后恢复全局标题和导航");
+   view.Ask=delegate{return MessageBoxResult.No;};Click(view,"SettingsNav");view.UpdateLayout();
+   Require(list.IsVisible&&list.SelectedIndex==1&&config.SelectedId==b.Id,"返回账号页仍是原账号");
+   view.Find<TextBox>("AccountLabel").Text="编辑中";
+   view.Ask=delegate{return MessageBoxResult.Cancel;};Click(view,"CloudNav");view.UpdateLayout();
+   Require(tabs.SelectedIndex==1&&list.IsVisible&&view.Find<TextBlock>("ScopeLabel").Text=="当前账号"&&view.HasEdits,"取消切页保留账号视图和草稿");
+  }finally{view.Ask=delegate{return MessageBoxResult.No;};view.Close();}
+ }
  static void CloudSettings(){
   var a=new Account{Label="测试甲",ApiAccount="fake-cloud-a"};var b=new Account{Label="测试乙",ApiAccount="fake-cloud-b"};
   var config=new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id};
@@ -389,6 +444,12 @@ static class DashboardTests {
     RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar");
     SaveLongUpdateSource(view);
     RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar-long-feedback");
+   }finally{view.Close();}
+   view=new Dashboard(new Config());
+   try{
+    view.Persist=delegate{};view.ShowInTaskbar=false;view.ShowActivated=false;view.Show();
+    RenderClient(view,dir,"first-run");
+    Click(view,"AddAccount");RenderClient(view,dir,"new-account");
    }finally{view.Close();}
   }finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}
  }

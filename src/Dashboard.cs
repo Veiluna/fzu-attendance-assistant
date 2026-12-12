@@ -67,7 +67,13 @@ internal class Dashboard : Window {
    MarkDirty();
   };
   Hook("TogglePassword",TogglePassword);
-  Find<TabControl>("MainTabs").SelectionChanged+=ChangeTab;
+  var tabs=Find<TabControl>("MainTabs");
+  tabs.SelectionChanged+=ChangeTab;
+  foreach(string name in new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav"}){
+   var button=Find<Button>(name);
+   button.Click+=delegate{tabs.SelectedItem=button.CommandParameter;};
+  }
+  RefreshScope(tabs);
   SetupCloud();
   Deactivated+=delegate{HidePassword();};
   Find<CheckBox>("AutoEnabled").Click+=delegate{MarkDirty();};
@@ -91,19 +97,33 @@ internal class Dashboard : Window {
   dayTimer.Interval=TimeSpan.FromSeconds(30);dayTimer.Tick+=delegate{if(Store.Now().Date!=calendarDay)RefreshCalendar();};
   Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();dayTimer.Start();};Closed+=delegate{dayTimer.Stop();HidePassword();};
   Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!AllowLeave())e.Cancel=true;};
-  RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，登录凭据仅保存在本机。":"已载入当前账号的设置与本地签到记录。");PopulateLogDates();
+  RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，登录凭据仅保存在本机。":"已载入本机设置和签到记录。");PopulateLogDates();
+ }
+ void RefreshScope(TabControl tabs){
+  var page=tabs.SelectedItem as TabItem;
+  if(page==null)return;
+  bool logs=page==Find<TabItem>("LogsTab");
+  bool global=logs||page==Find<TabItem>("CloudTab");
+  Find<TextBlock>("PageTitle").Text=(string)page.Header;
+  Find<StackPanel>("AccountContext").Visibility=Find<StackPanel>("AccountActions").Visibility=global?Visibility.Collapsed:Visibility.Visible;
+  var label=Find<TextBlock>("ScopeLabel");
+  label.Text=global?"全局":"当前账号";
+  label.Foreground=new SolidColorBrush(global?Color.FromRgb(14,108,97):Color.FromRgb(33,83,176));
+  Find<Border>("ScopeBadge").Background=new SolidColorBrush(global?Color.FromRgb(216,243,236):Color.FromRgb(226,237,255));
+  var hint=Find<TextBlock>("GlobalHint");
+  hint.Visibility=global?Visibility.Visible:Visibility.Collapsed;
+  hint.Text=logs?"按北京时间汇总本机所有账号和助手的运行记录。":"本机所有账号共用一套同步设置，分别保留各自的签到计划。";
  }
  void ChangeTab(object sender,SelectionChangedEventArgs e){
   var tabs=(TabControl)sender;
   if(e.Source!=tabs||restoringTab)return;
-  if(tabs.SelectedIndex!=1)HidePassword();
+  if(tabs.SelectedItem!=Find<TabItem>("SettingsTab"))HidePassword();
   var cloud=Find<TabItem>("CloudTab");
-  if(e.RemovedItems.Count==0)return;
-  if((tabs.SelectedItem==cloud&&dirty)||(e.RemovedItems[0]==cloud&&cloudDirty)){
-   if(AllowLeave())return;
+  if(e.RemovedItems.Count>0&&((tabs.SelectedItem==cloud&&dirty)||(e.RemovedItems[0]==cloud&&cloudDirty))&&!AllowLeave()){
    restoringTab=true;
    try{tabs.SelectedItem=e.RemovedItems[0];}finally{restoringTab=false;}
   }
+  RefreshScope(tabs);
  }
  void SetupCloud(){
   var enabled=Find<CheckBox>("CloudEnabled");
@@ -357,7 +377,11 @@ internal class Dashboard : Window {
   loading=true;var list=Find<ListBox>("AccountsList");list.Items.Clear();
   for(int i=0;i<config.Accounts.Count;i++)list.Items.Add(AccountListItem(config.Accounts[i],i));
   var chosen=config.Accounts.FirstOrDefault(a=>a.Id==selected)??config.Accounts.FirstOrDefault();
-  if(chosen!=null)list.SelectedIndex=config.Accounts.IndexOf(chosen);loading=false;LoadEditor(chosen);
+  if(chosen!=null){
+   list.SelectedIndex=config.Accounts.IndexOf(chosen);
+   list.ScrollIntoView(list.SelectedItem);
+  }
+  loading=false;LoadEditor(chosen);
  }
  ListBoxItem AccountListItem(Account account,int index){
   var row=new Grid();
@@ -369,12 +393,12 @@ internal class Dashboard : Window {
   });
   var badge=new TextBlock{
    Text="✓",Tag="SuccessBadge",Visibility=Visibility.Collapsed,
-   Foreground=new SolidColorBrush(Color.FromRgb(127,223,166)),
+   Foreground=new SolidColorBrush(Color.FromRgb(16,132,88)),
    FontSize=18,Margin=new Thickness(8,0,0,0)
   };
   Grid.SetColumn(badge,1);
   row.Children.Add(badge);
-  return new ListBoxItem{Content=row,Tag=account.Id,Padding=new Thickness(12,12,12,12)};
+  return new ListBoxItem{Content=row,Tag=account.Id,ToolTip=account.Label};
  }
  void RestoreSelection(){loading=true;var list=Find<ListBox>("AccountsList");list.SelectedIndex=-1;foreach(ListBoxItem item in list.Items)if((string)item.Tag==editingId){list.SelectedItem=item;break;}loading=false;}
  void SelectFromList(){
@@ -390,7 +414,7 @@ internal class Dashboard : Window {
   string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<TextBox>("HourPicker").Text=t.Length==2?t[0]:"21";Find<TextBox>("MinutePicker").Text=t.Length==2?t[1]:"05";
   Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
   Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
-  Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"账号设置";
+  Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"登录信息";
   Find<TextBlock>("CurrentAccount").ToolTip=account==null?null:"计划 API 账号 ID · "+account.Id;
   Find<TextBlock>("CurrentAccount").Text=account==null?"尚未选择账号":String.IsNullOrWhiteSpace(account.Label)?"当前账号":account.Label;
   Find<Button>("RemoveAccount").IsEnabled=account!=null;Find<Button>("CheckNow").IsEnabled=account!=null;Find<Button>("Probe").IsEnabled=account!=null;
@@ -414,7 +438,7 @@ internal class Dashboard : Window {
   if(Busy())return false;string label=Find<TextBox>("AccountLabel").Text.Trim(),login=Find<TextBox>("LoginAccount").Text.Trim();
   if(label.Length==0||label.Length>80||login.Length==0||login.Length>120){RefreshStatus("请填写账号名称（1–80字）和登录账号（1–120字）。");return false;}
   var original=Selected;if(!newAccount&&(original==null||!String.Equals(original.ApiAccount,login,StringComparison.Ordinal))){RefreshStatus("登录账号不能在原账号上更换。请新增独立账号，以免混用历史和登录会话。");return false;}
-  if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从左侧选择并编辑。");return false;}
+  if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从上方选择并编辑。");return false;}
   string hour=Find<TextBox>("HourPicker").Text.Trim(),minute=Find<TextBox>("MinutePicker").Text.Trim();int h,m;
   if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请输入 21:00–23:59 内的签到时间。");return false;}
   string lng=Find<TextBox>("Longitude").Text.Trim(),lat=Find<TextBox>("Latitude").Text.Trim();double x,y;
@@ -511,7 +535,7 @@ internal class Dashboard : Window {
    DateTime day=DateTime.ParseExact(date,"yyyy-MM-dd",CultureInfo.InvariantCulture);
    var button=new Button{
     Content=day==logDay?"今天":day.ToString("M/d",CultureInfo.InvariantCulture),
-    Tag=date,ToolTip=date,Padding=new Thickness(14,9,14,9),Margin=new Thickness(0,0,7,7)
+    Tag=date,ToolTip=date,Padding=new Thickness(10,8,10,8),Margin=new Thickness(0,0,7,7)
    };
    System.Windows.Automation.AutomationProperties.SetName(button,date+" 日志");
    button.Click+=delegate{selectedLogDate=chosen;RefreshLogButtons();LoadLogs();};
