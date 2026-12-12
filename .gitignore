@@ -9,6 +9,7 @@
 *.pdb
 *.zip
 settings.json*
+agent-api.json*
 history/
 updates/
 .credential.json*

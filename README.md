@@ -22,3 +22,7 @@ Windows 桌面端通过智汇福大接口查询和提交晚点名。可以在同
 在 Windows x64 上使用 PowerShell 运行 `./build.ps1`，生成的便携程序位于 `dist/portable`。需要 .NET Framework 4.8。首次构建会下载固定版本的 Node.js 并校验哈希。运行 `./tests/run-offline.ps1` 可执行离线测试。运行 `./release.ps1 -PortableOnly` 可生成便携 ZIP 和 SHA-256 校验文件。制作安装包还需要 Inno Setup，可运行 `./release.ps1 -IsccPath '安装目录\ISCC.exe'`。
 
 [个人 fork](https://github.com/Veiluna/fzu-attendance-assistant) · [上游桌面项目](https://github.com/shuiyilianmian17/fzu-attendance-assistant) · [签到接口代码来源](https://github.com/BOY-Chinese/fzu-evening-rollcall)
+
+## Agent 计划接口
+
+可通过远程 HTTPS 暂停或恢复自动签到，按账号调整今天或未来日期的计划。默认关闭。参见 [配置和调用说明](docs/agent-api.md) 与 [OpenAPI 定义](docs/agent-openapi.json)。

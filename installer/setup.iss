@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "1.2.2"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\dist\portable"
@@ -64,6 +64,8 @@ UninstallAppRunningError=请先从托盘退出晚点名助手，然后重试卸�
 Name: desktopicon; Description: "创建桌面快捷方式"
 Name: startmenuicon; Description: "创建开始菜单快捷方式"
 [Files]
+Source: "{#PayloadDir}\docs\agent-api.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\agent-openapi.json"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#PayloadDir}\api\lib\api.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
 Source: "{#PayloadDir}\api\lib\auth-chain.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion
 Source: "{#PayloadDir}\api\lib\encrypt.js"; DestDir: "{app}\api\lib"; Flags: ignoreversion

@@ -6,7 +6,7 @@ $fzuFramework = Split-Path -Parent $fzuCompiler
 $fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll','System.Security.dll','Microsoft.CSharp.dll','System.Xaml.dll','System.Xml.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll','WPF\WindowsFormsIntegration.dll') | ForEach-Object { '/r:' + (Join-Path $fzuFramework $_) }
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $fzuRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $fzuRoot $_.Include })
-$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $fzuOutput = Join-Path $fzuRoot 'dist\offline'
 New-Item -ItemType Directory -Path $fzuOutput -Force | Out-Null
 $fzuTestExe = Join-Path $fzuOutput 'OfflineTests.exe'

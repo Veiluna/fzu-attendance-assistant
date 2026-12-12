@@ -13,8 +13,10 @@ public class Account {
  public string Id=Guid.NewGuid().ToString("N");
  public string Label="", ApiAccount="", ApiSecret="", Time="21:05", FixedPosition=DefaultPosition;
  public bool Enabled;
+ public Dictionary<string,string> Plans=new Dictionary<string,string>();
 }
 public class Config {
+ public bool AutomationEnabled=true;
  public List<Account> Accounts=new List<Account>();
  public string UpdateSource="Veiluna/fzu-attendance-assistant";
  public string SelectedId="", SkippedUpdateVersion="", UnattributedLegacySuccessDate="";
@@ -57,6 +59,11 @@ internal static class Store {
   var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
   foreach(var account in config.Accounts) {
    if(account==null || !ValidId(account.Id) || !ids.Add(account.Id)) throw new InvalidDataException("配置的账号 ID 无效或重复。");
+   if(account.Plans==null)throw new InvalidDataException("无效的日期计划。");
+   foreach(var plan in account.Plans){
+    DateTime date;
+    if(!TryDay(plan.Key,out date)||(plan.Value!="skip"&&!Rules.ValidTime(plan.Value)))throw new InvalidDataException("无效的日期计划。");
+   }
    if(account.Label==null) account.Label="";
    if(account.ApiAccount==null) account.ApiAccount="";
    if(account.ApiSecret==null) account.ApiSecret="";
@@ -251,6 +258,36 @@ internal static class Store {
    fields["WindowWidth"]=config.WindowWidth; fields["WindowHeight"]=config.WindowHeight;
    fields["WindowMaximized"]=config.WindowMaximized; fields["WindowSizeMigrated"]=config.WindowSizeMigrated;
    AtomicWrite(path,SerializeSettingsWithPreservedFields(fields,stored),true);
+  } finally { Gate.ReleaseMutex(); }
+ }
+ // Update only the requested field. Never recover an older account list during an API write.
+ internal static bool SaveAutomation(Config config,Account account,bool enabled,Dictionary<string,string> plans,bool write) {
+  Enter(); try {
+   string path=FilePath("settings.json");
+   var saved=ParseSettings(File.ReadAllText(path,Encoding.UTF8));
+   if(saved.Legacy)throw new InvalidDataException();
+   if(saved.Config.AutomationEnabled!=config.AutomationEnabled||saved.Config.Accounts.Count!=config.Accounts.Count)return false;
+   // A global resume can activate every account. Even a no-op must confirm the on-disk plan.
+   for(int i=0;i<config.Accounts.Count;i++){
+    var live=config.Accounts[i];var disk=saved.Config.Accounts[i];
+    if(disk.Id!=live.Id||disk.ApiAccount!=live.ApiAccount||disk.Enabled!=live.Enabled||disk.Time!=live.Time||
+       disk.FixedPosition!=live.FixedPosition||disk.ApiSecret!=live.ApiSecret||disk.Plans.Count!=live.Plans.Count)return false;
+    foreach(var entry in disk.Plans){
+     string current;
+     if(!live.Plans.TryGetValue(entry.Key,out current)||current!=entry.Value)return false;
+    }
+   }
+   if(!write)return true;
+   if(account==null)saved.Fields["AutomationEnabled"]=enabled;
+   else {
+    int index=config.Accounts.IndexOf(account);
+    if(index<0)return false;
+    var row=(Dictionary<string,object>)((object[])saved.Fields["Accounts"])[index];
+    if(plans==null)row["Enabled"]=enabled;
+    else row["Plans"]=plans;
+   }
+   AtomicWrite(path,Json.Serialize(saved.Fields),true);
+   return true;
   } finally { Gate.ReleaseMutex(); }
  }
  public static void Save(Config config) {

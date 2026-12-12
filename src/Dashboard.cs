@@ -266,6 +266,7 @@ internal class Dashboard : Window {
   Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
   Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
   Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"账号设置";
+  Find<TextBlock>("CurrentAccount").ToolTip=account==null?null:"计划 API 账号 ID · "+account.Id;
   Find<TextBlock>("CurrentAccount").Text=account==null?"尚未选择账号":String.IsNullOrWhiteSpace(account.Label)?"当前账号":account.Label;
   Find<Button>("RemoveAccount").IsEnabled=account!=null;Find<Button>("CheckNow").IsEnabled=account!=null;Find<Button>("Probe").IsEnabled=account!=null;
   dirty=false;Find<TextBlock>("EditState").Text="";loading=false;RefreshPasswordMask();RefreshCalendar();
@@ -330,6 +331,12 @@ internal class Dashboard : Window {
  void ChangeMonth(int step){DateTime target=month.AddMonths(step),now=Store.Now();if(target>=CalendarStart(now)&&target<=new DateTime(now.Year,now.Month,1)){month=target;RefreshCalendar();}}
  static string StateText(string state){if(state=="success")return "成功";if(state=="failed")return "失败";if(state=="pending")return "无结果记录";return state==null?"无记录":"未识别状态";}
  static string StateColor(string state){return state=="success"?"#E5F5EA":state=="failed"?"#FBEAEA":"#F4F6F9";}
+ internal bool HasEdits{get{return dirty;}}
+ internal void PlanChanged(){
+  var account=Selected;
+  if(account!=null)Find<CheckBox>("AutoEnabled").IsChecked=account.Enabled;
+  RefreshStatus("自动签到计划已更新。");
+ }
  public void RefreshCalendar(){
   if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(RefreshCalendar));return;}
   var now=Store.Now();calendarDay=now.Date;if(logDay!=now.Date)PopulateLogDates();var end=new DateTime(now.Year,now.Month,1);var first=CalendarStart(now);if(month>end)month=end;if(month<first)month=first;RefreshMonthChoices(first,end);RefreshAccountBadges(now);
@@ -361,7 +368,10 @@ internal class Dashboard : Window {
    System.Windows.Automation.AutomationProperties.SetName(cell,date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" "+status);cell.ToolTip=date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" · "+status;grid.Children.Add(cell);
   }
   string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);Find<TextBlock>("TodayState").Text=account==null?"先新增一个账号":unreadable?"记录读取失败":"今日 · "+StateText(today);
-  Find<TextBlock>("PlanState").Text=account==null?"账号设置相互独立":(account.Enabled?"自动签到 · ":"自动签到已暂停 · ")+account.Time;
+  string time=account==null?null:Rules.PlanTime(account,now);
+  Find<TextBlock>("PlanState").Text=!config.AutomationEnabled?"全部自动签到已暂停":
+   account==null?"账号设置相互独立":!account.Enabled?"自动签到已暂停 · "+account.Time:
+   time==null?"今日跳过自动签到":"今日自动签到 · "+time;
  }
  void PopulateLogDates(){
   bool followToday=selectedLogDate==null||selectedLogDate==logDay.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);

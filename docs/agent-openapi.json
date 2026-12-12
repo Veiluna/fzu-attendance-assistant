@@ -1,0 +1,397 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "晚点名助手计划 API",
+    "version": "1.0.0",
+    "description": "先查询账号和北京时间，再按用户意图修改。已过计划时间时可能在下次轮询执行。写入成功仅表示计划已保存。"
+  },
+  "servers": [
+    {
+      "url": "https://attendance.example.com:8443",
+      "description": "替换成实际 HTTPS 地址"
+    }
+  ],
+  "security": [
+    {
+      "agentToken": []
+    }
+  ],
+  "paths": {
+    "/v1/accounts": {
+      "get": {
+        "operationId": "listAccounts",
+        "summary": "读取北京时间的今天和全部账号的匿名计划",
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accounts"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/automation": {
+      "get": {
+        "operationId": "getAutomation",
+        "summary": "查询自动签到总开关",
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Switch"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setAutomation",
+        "summary": "暂停或恢复总开关，保留各账号设置",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Switch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Switch"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{accountId}/automation": {
+      "parameters": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "description": "使用 listAccounts 返回的本地 ID，不使用登录账号。",
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Fa-f0-9]{32}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAccountAutomation",
+        "summary": "读取指定账号的开关和今日计划",
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setAccountAutomation",
+        "summary": "启用或暂停该账号，仍受总开关限制",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Switch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{accountId}/plans/{date}": {
+      "parameters": [
+        {
+          "name": "accountId",
+          "in": "path",
+          "required": true,
+          "description": "使用 listAccounts 返回的本地 ID，不使用登录账号。",
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Fa-f0-9]{32}$"
+          }
+        },
+        {
+          "name": "date",
+          "in": "path",
+          "required": true,
+          "description": "北京时间今天或未来日期，YYYY-MM-DD。",
+          "schema": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getDayPlan",
+        "summary": "查询该日生效的自动签到时间",
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "operationId": "setDayPlan",
+        "summary": "仅该日跳过或改时，保留总开关及账号开关",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DayPlan"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "clearDayPlan",
+        "summary": "删除当日例外，恢复每日默认时间",
+        "responses": {
+          "200": {
+            "description": "当前计划",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "agentToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "64 lowercase hex characters"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "请求无效、未授权、资源不存在、忙碌或存储失败，详见 error。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Switch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DayPlan": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "skip"
+            ],
+            "properties": {
+              "skip": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "time"
+            ],
+            "properties": {
+              "time": {
+                "type": "string",
+                "pattern": "^2[1-3]:[0-5][0-9]$"
+              }
+            }
+          }
+        ]
+      },
+      "Schedule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accountId",
+          "date",
+          "globalEnabled",
+          "enabled",
+          "defaultTime",
+          "plan",
+          "effectiveTime"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "pattern": "^[A-Fa-f0-9]{32}$"
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "globalEnabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "defaultTime": {
+            "type": "string",
+            "pattern": "^2[1-3]:[0-5][0-9]$",
+            "nullable": true
+          },
+          "plan": {
+            "type": "string",
+            "nullable": true,
+            "description": "null 表示沿用默认时间，skip 表示跳过，其余为 HH:mm。"
+          },
+          "effectiveTime": {
+            "type": "string",
+            "pattern": "^2[1-3]:[0-5][0-9]$",
+            "nullable": true,
+            "description": "null 表示该日不自动执行。该字段仅表示计划，不表示签到结果。"
+          }
+        }
+      },
+      "Accounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "today",
+          "timeZone",
+          "globalEnabled",
+          "accounts"
+        ],
+        "properties": {
+          "today": {
+            "type": "string",
+            "format": "date"
+          },
+          "timeZone": {
+            "type": "string"
+          },
+          "globalEnabled": {
+            "type": "boolean"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

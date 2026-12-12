@@ -15,8 +15,15 @@ namespace FzuAttendance {
 static class Rules {
  public static bool InWindow(DateTime now){return now.TimeOfDay>=TimeSpan.FromHours(21)&&now.TimeOfDay<TimeSpan.FromDays(1);}
  public static bool ValidTime(string text){TimeSpan t;return TimeSpan.TryParseExact(text,"hh\\:mm",CultureInfo.InvariantCulture,out t)&&t>=TimeSpan.FromHours(21)&&t<TimeSpan.FromDays(1);}
- public static bool Due(Account account,DateTime now){TimeSpan at;return account.Enabled&&InWindow(now)&&ValidTime(account.Time)&&TimeSpan.TryParse(account.Time,CultureInfo.InvariantCulture,out at)&&now.TimeOfDay>=at;}
- public static DateTime NextPlan(Account account,DateTime now){TimeSpan at;if(!TimeSpan.TryParse(account.Time,CultureInfo.InvariantCulture,out at))at=TimeSpan.FromHours(21)+TimeSpan.FromMinutes(5);DateTime next=now.Date+at;return next>now?next:next.AddDays(1);}
+ public static string PlanTime(Account account,DateTime date){
+  string value;
+  if(!account.Plans.TryGetValue(date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out value))return account.Time;
+  return value=="skip"?null:value;
+ }
+ public static bool Due(Account account,DateTime now){
+  string time=PlanTime(account,now);TimeSpan at;
+  return account.Enabled&&InWindow(now)&&ValidTime(time)&&TimeSpan.TryParse(time,CultureInfo.InvariantCulture,out at)&&now.TimeOfDay>=at;
+ }
 }
 class Engine {
  readonly Config config;readonly Action<string> update;readonly object sync=new object();
@@ -40,7 +47,7 @@ class Engine {
  public void ResetRetry(){lock(sync)retry.Clear();}
  void State(string text){try{Store.Log(text);}catch{}if(update!=null)update(text);}
  static string Identity(Account account){return (account.ApiAccount??"").Trim().ToLowerInvariant();}
- static Account Snapshot(Account a){return new Account{Id=a.Id,Label=a.Label,ApiAccount=a.ApiAccount,ApiSecret=a.ApiSecret,Time=a.Time,FixedPosition=a.FixedPosition,Enabled=a.Enabled};}
+ static Account Snapshot(Account a){return new Account{Id=a.Id,Label=a.Label,ApiAccount=a.ApiAccount,ApiSecret=a.ApiSecret,Time=a.Time,FixedPosition=a.FixedPosition,Enabled=a.Enabled,Plans=a.Plans};}
  bool Completed(Account account,DateTime now){
   lock(sync){DateTime date;if(successDates.TryGetValue(account.Id,out date)&&date==now.Date)return true;}
   try{
@@ -57,7 +64,7 @@ class Engine {
   var tasks=new List<Task>();var seen=new HashSet<string>();
   foreach(var source in config.Accounts.ToArray()){
    var account=Snapshot(source);
-   if(!Rules.Due(account,Clock())||!seen.Add(Identity(account)))continue;
+   if(!config.AutomationEnabled||!Rules.Due(account,Clock())||!seen.Add(Identity(account)))continue;
    tasks.Add(Run(account,false,false,false));
   }
   await Task.WhenAll(tasks);
@@ -66,7 +73,7 @@ class Engine {
   if(account==null)return Task.FromResult(false);
   account=Snapshot(account);
   DateTime now=Clock();
-  if(!Rules.Due(account,now)||Completed(account,now))return Task.FromResult(false);
+  if(!config.AutomationEnabled||!Rules.Due(account,now)||Completed(account,now))return Task.FromResult(false);
   lock(sync)retry.Remove(Identity(account));
   return Run(account,false,false,false);
  }
@@ -98,7 +105,7 @@ class Engine {
  }
  async Task CheckCore(Account account,bool dry,bool interactive,bool manual,CancellationTokenSource cancellation){
   DateTime started=Clock();
-  if(!manual&&(!Rules.Due(account,started)||Completed(account,started)))return;
+  if(!manual&&(!config.AutomationEnabled||!Rules.Due(account,started)||Completed(account,started)))return;
   using(Operation.Use(cancellation.Token,started))try{
    Operation.Throw();
    if(!dry&&!Rules.InWindow(started)){State("当前不在签到时段，可检查连接验证登录。");return;}
@@ -178,6 +185,7 @@ internal sealed class CompletedUpdateMaintenance {
  }
 }
 class MainController {
+ readonly AgentServer server;
  readonly Config config;readonly Engine engine;readonly Dashboard ui;readonly NotifyIcon tray;
  readonly CompletedUpdateMaintenance updateMaintenance=new CompletedUpdateMaintenance();
  readonly DispatcherTimer timer,showRequests;readonly UpdateCoordinator updateFlow;bool quit,windowClosed,updating,preparingExit;
@@ -193,6 +201,13 @@ class MainController {
   ui.UpdateSourceChanged=updateFlow.SourceChanged;
   ui.UpdateRequested=async delegate{await CheckForUpdate(false);};
   var menu=new ContextMenuStrip();menu.Items.Add("打开助手",null,delegate{Show();});
+  var agent=new AgentApi(config,()=>quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged);
+  var automation=menu.Items.Add("自动签到总开关");
+  menu.Opening+=delegate{automation.Text=config.AutomationEnabled?"暂停全部自动签到":"恢复自动签到总开关";};
+  automation.Click+=delegate{
+   var reply=agent.Handle("PUT","/v1/automation",config.AutomationEnabled?"{\"enabled\":false}":"{\"enabled\":true}");
+   if(reply.Status!=200){Show();ui.RefreshStatus("总开关未更改，请确认账号已保存、没有进行中的操作且配置可写。");}
+  };
   menu.Items.Add("检查连接",null,async delegate{Account a=config.Accounts.FirstOrDefault(x=>x.Id==config.SelectedId);if(a!=null&&!updating)await engine.Check(a,true,true);});
   menu.Items.Add("检查更新",null,async delegate{await CheckForUpdate(false);});
   menu.Items.Add("退出助手",null,async delegate{updating=true;await engine.Interrupt();Quit();});
@@ -205,12 +220,14 @@ class MainController {
   showRequests=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};showRequests.Tick+=delegate{if(Program.ShowRequest.WaitOne(0))Show();};showRequests.Start();
   timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
   timer.Tick+=async delegate{var cache=updateMaintenance.Tick(DateTime.UtcNow);if(Store.MaintainLog())ui.RefreshCalendar();if(!updating)await engine.Tick();await cache;};timer.Start();
+  try{server=AgentServer.StartConfigured(agent,ui.Dispatcher);}
+  catch{Store.Log("计划 API 启动失败，请检查配置、端口和证书。");ui.RefreshStatus("计划 API 启动失败，请检查配置、端口和证书。");}
   if(!hidden)Show();
   Wpf.Application.Current.Dispatcher.BeginInvoke(new Action(async delegate{await CheckForUpdate(true);}));
   Wpf.Application.Current.Dispatcher.BeginInvoke(new Action(async delegate{if(!updating)await engine.Tick();}));
  }
  void Show(){ui.Show();if(ui.WindowState==Wpf.WindowState.Minimized)ui.WindowState=Wpf.WindowState.Normal;ui.Activate();}
- void Quit(){quit=true;preparingExit=true;try{ui.Close();}finally{preparingExit=false;}if(!windowClosed){quit=false;updating=false;return;}timer.Stop();showRequests.Stop();tray.Visible=false;tray.Dispose();Wpf.Application.Current.Shutdown();}
+ void Quit(){quit=true;preparingExit=true;try{ui.Close();}finally{preparingExit=false;}if(!windowClosed){quit=false;updating=false;return;}if(server!=null)server.Dispose();timer.Stop();showRequests.Stop();tray.Visible=false;tray.Dispose();Wpf.Application.Current.Shutdown();}
  void SaveWindowGeometry(){
   if(ui.WindowState==Wpf.WindowState.Minimized)return;
   var bounds=ui.WindowState==Wpf.WindowState.Maximized?ui.RestoreBounds:new Wpf.Rect(0,0,ui.ActualWidth,ui.ActualHeight);
