@@ -17,6 +17,7 @@ public class Account {
 }
 public class Config {
  public bool AutomationEnabled=true;
+ public CloudBinding Cloud=null;
  public List<Account> Accounts=new List<Account>();
  public string UpdateSource="Veiluna/fzu-attendance-assistant";
  public string SelectedId="", SkippedUpdateVersion="", UnattributedLegacySuccessDate="";
@@ -260,23 +261,66 @@ internal static class Store {
    AtomicWrite(path,SerializeSettingsWithPreservedFields(fields,stored),true);
   } finally { Gate.ReleaseMutex(); }
  }
+ static bool SameSchedule(Config live,Config disk){
+  if(disk.AutomationEnabled!=live.AutomationEnabled||disk.Accounts.Count!=live.Accounts.Count||Json.Serialize(live.Cloud)!=Json.Serialize(disk.Cloud))return false;
+  for(int i=0;i<live.Accounts.Count;i++){
+   var a=live.Accounts[i];var b=disk.Accounts[i];
+   if(a.Id!=b.Id||a.ApiAccount!=b.ApiAccount||a.Enabled!=b.Enabled||a.Time!=b.Time||
+      a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||a.Plans.Count!=b.Plans.Count)return false;
+   foreach(var entry in b.Plans){
+    string current;
+    if(!a.Plans.TryGetValue(entry.Key,out current)||current!=entry.Value)return false;
+   }
+  }
+  return true;
+ }
+ // Commit only scheduling fields and the corresponding sync checkpoint together.
+ internal static void SaveCloud(Config config,CloudBinding binding,Config plan){
+  Enter();try{
+   string path=FilePath("settings.json");
+   Dictionary<string,object> fields;
+   if(!File.Exists(path)&&config.Cloud==null&&config.Accounts.Count==0&&!File.Exists(path+".bak")&&!File.Exists(path+".tmp"))
+    fields=Object(Json.Serialize(config));
+   else{
+    var saved=ParseSettings(File.ReadAllText(path,Encoding.UTF8));
+    if(saved.Legacy||!SameSchedule(config,saved.Config))throw new InvalidDataException();
+    fields=saved.Fields;
+   }
+   fields["Cloud"]=binding;
+   if(plan!=null){
+    fields["AutomationEnabled"]=plan.AutomationEnabled;
+    var rows=(object[])fields["Accounts"];
+    for(int i=0;i<rows.Length;i++){
+     var row=(Dictionary<string,object>)rows[i];
+     row["Enabled"]=plan.Accounts[i].Enabled;row["Plans"]=plan.Accounts[i].Plans;
+    }
+   }
+   string payload=Json.Serialize(fields);
+   ParseSettings(payload);
+   AtomicWrite(path,payload,true);
+   bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken;
+   config.Cloud=binding;
+   // Do not restore old device credentials or a pre-enrollment schedule on normal backup recovery.
+   if(changedIdentity){
+    try{AtomicWrite(path+".bak",payload,false);}
+    catch{Log("云端配置已保存，但旧备份未更新，请检查本机文件权限。");}
+   }
+   if(plan!=null){
+    config.AutomationEnabled=plan.AutomationEnabled;
+    for(int i=0;i<config.Accounts.Count;i++){
+     config.Accounts[i].Enabled=plan.Accounts[i].Enabled;
+     config.Accounts[i].Plans=plan.Accounts[i].Plans;
+    }
+   }
+  }finally{Gate.ReleaseMutex();}
+ }
  // Update only the requested field. Never recover an older account list during an API write.
  internal static bool SaveAutomation(Config config,Account account,bool enabled,Dictionary<string,string> plans,bool write) {
   Enter(); try {
    string path=FilePath("settings.json");
    var saved=ParseSettings(File.ReadAllText(path,Encoding.UTF8));
    if(saved.Legacy)throw new InvalidDataException();
-   if(saved.Config.AutomationEnabled!=config.AutomationEnabled||saved.Config.Accounts.Count!=config.Accounts.Count)return false;
-   // A global resume can activate every account. Even a no-op must confirm the on-disk plan.
-   for(int i=0;i<config.Accounts.Count;i++){
-    var live=config.Accounts[i];var disk=saved.Config.Accounts[i];
-    if(disk.Id!=live.Id||disk.ApiAccount!=live.ApiAccount||disk.Enabled!=live.Enabled||disk.Time!=live.Time||
-       disk.FixedPosition!=live.FixedPosition||disk.ApiSecret!=live.ApiSecret||disk.Plans.Count!=live.Plans.Count)return false;
-    foreach(var entry in disk.Plans){
-     string current;
-     if(!live.Plans.TryGetValue(entry.Key,out current)||current!=entry.Value)return false;
-    }
-   }
+   if(!SameSchedule(config,saved.Config))return false;
    if(!write)return true;
    if(account==null)saved.Fields["AutomationEnabled"]=enabled;
    else {

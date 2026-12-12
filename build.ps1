@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 & $fzuCompiler /nologo /codepage:65001 /langversion:5 /target:winexe /optimize+ '/main:FzuAttendance.Program' "/out:$(Join-Path $OutputDir '晚点名助手.exe')" "/win32icon:$(Join-Path $PSScriptRoot 'assets\app.ico')" "/resource:$(Join-Path $PSScriptRoot 'src\Ui.xaml'),FzuAttendance.Ui.xaml" @fzuReferences @fzuSources
 if ($LASTEXITCODE -ne 0) { throw '编译失败。' }
 # Explicit payload allowlist: a reused portable directory can contain private data.
-$fzuPayload = @('使用说明.md','docs\agent-api.md','docs\agent-openapi.json','assets\app.ico','assets\app.png','assets\app.svg','runtime\node.exe','runtime\LICENSE','api\UPSTREAM.txt','api\bridge.js','api\bridge-state.js','api\index.js','api\lib\api.js','api\lib\auth-chain.js','api\lib\encrypt.js','api\lib\geo.js','api\lib\notify.js','api\lib\sso.js','api\lib\store.js','api\lib\util.js')
+$fzuPayload = @('使用说明.md','docs\cloud-sync.md','docs\cloud-openapi.json','docs\agent-api.md','docs\agent-openapi.json','assets\app.ico','assets\app.png','assets\app.svg','runtime\node.exe','runtime\LICENSE','api\UPSTREAM.txt','api\bridge.js','api\bridge-state.js','api\index.js','api\lib\api.js','api\lib\auth-chain.js','api\lib\encrypt.js','api\lib\geo.js','api\lib\notify.js','api\lib\sso.js','api\lib\store.js','api\lib\util.js')
 foreach ($fzuRelative in $fzuPayload) {
  $fzuDestination = Join-Path $OutputDir $fzuRelative
  New-Item -ItemType Directory -Path (Split-Path -Parent $fzuDestination) -Force | Out-Null

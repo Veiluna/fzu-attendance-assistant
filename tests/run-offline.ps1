@@ -6,7 +6,7 @@ $fzuFramework = Split-Path -Parent $fzuCompiler
 $fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll','System.Security.dll','Microsoft.CSharp.dll','System.Xaml.dll','System.Xml.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll','WPF\WindowsFormsIntegration.dll') | ForEach-Object { '/r:' + (Join-Path $fzuFramework $_) }
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $fzuRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $fzuRoot $_.Include })
-$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','CloudTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $fzuOutput = Join-Path $fzuRoot 'dist\offline'
 New-Item -ItemType Directory -Path $fzuOutput -Force | Out-Null
 $fzuTestExe = Join-Path $fzuOutput 'OfflineTests.exe'
@@ -17,4 +17,6 @@ $fzuDataRoot = Join-Path $fzuOutput ('data-' + [guid]::NewGuid().ToString('N').S
 if ($LASTEXITCODE -ne 0) { throw 'C# 离线测试失败。' }
 & (Join-Path $fzuRoot 'runtime\node.exe') (Join-Path $PSScriptRoot 'ApiBridgeTests.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'API bridge 离线测试失败。' }
+& (Join-Path $fzuRoot 'runtime\node.exe') --test (Join-Path $fzuRoot 'cloud\worker.test.mjs')
+if ($LASTEXITCODE -ne 0) { throw 'Cloudflare Worker 离线测试失败。' }
 Write-Output '全部离线回归通过。'

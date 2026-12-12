@@ -17,6 +17,8 @@ internal class Dashboard : Window {
  public Action<Account> CheckRequested,ProbeRequested;
  public Action<Account> AccountSaved;
  public Action UpdateRequested,UpdateSourceChanged;
+ internal Action<bool,string,string,string> SaveCloud;
+ internal Action<string> SyncCloud;
  public Func<bool> IsBusy,ReadStartup;
  public Action<bool> WriteStartup;
  internal Action<Config> Persist=Store.Save;
@@ -24,6 +26,9 @@ internal class Dashboard : Window {
  internal Func<Account,Dictionary<string,string>> ReadHistory=Store.History;
  internal Func<string,MessageBoxButton,MessageBoxResult> Ask;
  bool loading,newAccount,dirty;
+ bool cloudEnabled,cloudHasToken,cloudDirty,cloudConflict,loadingCloud,restoringTab;
+ string cloudUrl="",cloudDevice="school-pc";
+ int cloudEditVersion,cloudStatusVersion;
  string editingId;
  DateTime month,logDay,calendarDay;
  string selectedLogDate;
@@ -62,9 +67,8 @@ internal class Dashboard : Window {
    MarkDirty();
   };
   Hook("TogglePassword",TogglePassword);
-  Find<TabControl>("MainTabs").SelectionChanged+=delegate(object sender,SelectionChangedEventArgs e){
-   if(e.Source==Find<TabControl>("MainTabs")&&Find<TabControl>("MainTabs").SelectedIndex!=1)HidePassword();
-  };
+  Find<TabControl>("MainTabs").SelectionChanged+=ChangeTab;
+  SetupCloud();
   Deactivated+=delegate{HidePassword();};
   Find<CheckBox>("AutoEnabled").Click+=delegate{MarkDirty();};
 
@@ -87,7 +91,128 @@ internal class Dashboard : Window {
   dayTimer.Interval=TimeSpan.FromSeconds(30);dayTimer.Tick+=delegate{if(Store.Now().Date!=calendarDay)RefreshCalendar();};
   Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();dayTimer.Start();};Closed+=delegate{dayTimer.Stop();HidePassword();};
   Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!AllowLeave())e.Cancel=true;};
-  RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，设置仅保存在本机。":"已载入当前账号的设置与本地签到记录。");PopulateLogDates();
+  RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，登录凭据仅保存在本机。":"已载入当前账号的设置与本地签到记录。");PopulateLogDates();
+ }
+ void ChangeTab(object sender,SelectionChangedEventArgs e){
+  var tabs=(TabControl)sender;
+  if(e.Source!=tabs||restoringTab)return;
+  if(tabs.SelectedIndex!=1)HidePassword();
+  var cloud=Find<TabItem>("CloudTab");
+  if(e.RemovedItems.Count==0)return;
+  if((tabs.SelectedItem==cloud&&dirty)||(e.RemovedItems[0]==cloud&&cloudDirty)){
+   if(AllowLeave())return;
+   restoringTab=true;
+   try{tabs.SelectedItem=e.RemovedItems[0];}finally{restoringTab=false;}
+  }
+ }
+ void SetupCloud(){
+  var enabled=Find<CheckBox>("CloudEnabled");
+  enabled.Checked+=delegate{RefreshCloudEditor();};
+  enabled.Unchecked+=delegate{RefreshCloudEditor();};
+  foreach(string name in new[]{"CloudUrl","CloudDevice"})Find<TextBox>(name).TextChanged+=delegate{
+   if(loadingCloud)return;
+   // 草稿密钥也只属于输入它时的服务和设备。
+   Find<PasswordBox>("CloudToken").Clear();
+   RefreshCloudEditor();
+  };
+  Find<PasswordBox>("CloudToken").PasswordChanged+=delegate{RefreshCloudEditor();};
+  Hook("SaveCloudSettings",delegate{SaveCloudEditor();});
+  Hook("DiscardCloudSettings",delegate{
+   int version=cloudEditVersion;
+   if(cloudDirty&&Ask("放弃未保存的云端设置？",MessageBoxButton.YesNo)==MessageBoxResult.Yes&&version==cloudEditVersion)RestoreCloudEditor();
+  });
+  Hook("SyncNow",delegate{RequestCloud("normal");});
+  Hook("UseLocalPlan",delegate{RequestCloud("local");});
+  Hook("UseRemotePlan",delegate{RequestCloud("remote");});
+  LoadCloud(false,"","school-pc",false);
+ }
+ internal void LoadCloud(bool enabled,string url,string id,bool hasToken){
+  cloudEnabled=enabled;cloudUrl=url??"";cloudDevice=id??"";cloudHasToken=hasToken;
+  RestoreCloudEditor();
+  CloudStatus(enabled?"已启用，等待确认最新计划。":"未启用云端同步。",false);
+ }
+ void RestoreCloudEditor(){
+  loadingCloud=true;
+  try{
+   Find<CheckBox>("CloudEnabled").IsChecked=cloudEnabled;
+   Find<TextBox>("CloudUrl").Text=cloudUrl;
+   Find<TextBox>("CloudDevice").Text=cloudDevice;
+   Find<PasswordBox>("CloudToken").Clear();
+  }finally{loadingCloud=false;}
+  RefreshCloudEditor();
+ }
+ bool SameCloudTarget(){
+  return Find<TextBox>("CloudUrl").Text.Trim()==cloudUrl&&Find<TextBox>("CloudDevice").Text.Trim()==cloudDevice;
+ }
+ void RefreshCloudEditor(){
+  if(loadingCloud)return;
+  cloudEditVersion++;
+  bool enabled=Find<CheckBox>("CloudEnabled").IsChecked==true,typed;
+  using(var input=Find<PasswordBox>("CloudToken").SecurePassword)typed=input.Length>0;
+  cloudDirty=enabled!=cloudEnabled||!SameCloudTarget()||typed;
+  Find<StackPanel>("CloudFields").IsEnabled=enabled;
+  Find<Button>("SaveCloudSettings").IsEnabled=cloudDirty;
+  Find<Button>("DiscardCloudSettings").IsEnabled=cloudDirty;
+  Find<TextBlock>("CloudEditState").Text=cloudDirty?"有未保存的修改":"";
+  Find<TextBlock>("CloudTokenHint").Text=!enabled
+   ?(cloudEnabled?"保存后解绑设备，删除本机服务地址和密钥，保留已应用的计划。":"填写设置并保存后生效。")
+   :cloudHasToken&&SameCloudTarget()?"密钥已保存，留空保留。更换服务地址或设备 ID 后需重新填写。"
+   :"请填写当前设备的 64 位小写十六进制密钥。";
+  RefreshCloudActions();
+ }
+ void RefreshCloudActions(){
+  bool ready=cloudEnabled&&cloudHasToken&&!cloudDirty;
+  Find<Button>("SyncNow").IsEnabled=ready;
+  Find<WrapPanel>("CloudConflict").Visibility=ready&&cloudConflict?Visibility.Visible:Visibility.Collapsed;
+ }
+ internal void CloudStatus(string message,bool conflict){
+  if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(delegate{CloudStatus(message,conflict);}));return;}
+  cloudStatusVersion++;cloudConflict=conflict;
+  Find<TextBlock>("CloudMessage").Text=SafeLog(message);
+  RefreshCloudActions();
+ }
+ bool CloudError(string message){RefreshStatus(message);return false;}
+ bool SaveCloudEditor(){
+  if(!cloudDirty)return true;
+  if(dirty)return CloudError("请先保存或放弃账号修改。");
+  bool enabled=Find<CheckBox>("CloudEnabled").IsChecked==true;
+  string url=Find<TextBox>("CloudUrl").Text.Trim(),id=Find<TextBox>("CloudDevice").Text.Trim(),token="";
+  if(enabled){
+   try{url=CloudBinding.Endpoint(url);}
+   catch(InvalidDataException){return CloudError("请填写 HTTPS 服务根地址，例如 https://sync.example.com。");}
+   if(!Regex.IsMatch(id,@"\A[a-z0-9-]{1,48}\z"))return CloudError("设备 ID 仅限 1–48 位小写字母、数字或连字符。");
+   token=Find<PasswordBox>("CloudToken").Password;
+   if(token.Length==0&&(!cloudHasToken||!SameCloudTarget()))return CloudError("请为当前服务和设备填写密钥。");
+   if(token.Length!=0&&!Regex.IsMatch(token,@"\A[a-f0-9]{64}\z"))return CloudError("设备密钥应为 64 位小写十六进制字符。");
+  }else if(cloudEnabled){
+   int version=cloudEditVersion;
+   if(Ask("确认关闭云端同步并解绑设备？\n本机将删除服务地址和密钥，继续按已应用的计划执行自动签到。",MessageBoxButton.YesNo)!=MessageBoxResult.Yes||version!=cloudEditVersion)return false;
+  }else{RestoreCloudEditor();return true;}
+  if(SaveCloud==null)return CloudError("云端设置暂时无法保存。");
+  try{SaveCloud(enabled,enabled?url:"",enabled?id:"school-pc",token);}
+  catch{return CloudError("云端设置保存失败，请检查配置后重试。");}
+  // 持久化成功后控制器会同步调用 LoadCloud。失败时保留草稿。
+  return !cloudDirty;
+ }
+ bool AllowCloudLeave(){
+  if(!cloudDirty)return true;
+  int version=cloudEditVersion;
+  var choice=Ask("云端设置尚未保存。\n选择“是”保存后继续，“否”放弃修改，“取消”留在当前页面。",MessageBoxButton.YesNoCancel);
+  if(version!=cloudEditVersion)return false;
+  if(choice==MessageBoxResult.Yes)return SaveCloudEditor();
+  if(choice!=MessageBoxResult.No)return false;
+  RestoreCloudEditor();return true;
+ }
+ void RequestCloud(string mode){
+  if(!cloudEnabled||!cloudHasToken||HasEdits||SyncCloud==null||Busy())return;
+  if(mode!="normal"){
+   if(!cloudConflict)return;
+   int version=cloudStatusVersion,editor=cloudEditVersion;
+   string prompt=mode=="local"?"使用本机计划覆盖云端计划？":"使用云端计划覆盖本机计划？";
+   if(Ask(prompt+"\n这会替换自动签到开关和日期安排，保留本机账号及默认时间。",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+   if(version!=cloudStatusVersion||editor!=cloudEditVersion||HasEdits||Busy())return;
+  }
+  try{SyncCloud(mode);}catch{CloudStatus("同步失败，请稍后重试。",cloudConflict);}
  }
  bool HasSavedPassword {get{return Selected!=null&&!String.IsNullOrEmpty(Selected.ApiSecret);}}
  void RefreshPasswordMask(){
@@ -278,6 +403,7 @@ internal class Dashboard : Window {
   if(Busy()||!SameEditor(account,id,adding))return;LoadEditor(account);
  }
  bool AllowLeave(){
+  if(!AllowCloudLeave())return false;
   if(!dirty)return true;var account=Selected;string id=editingId;bool adding=newAccount;
   var choice=Ask("当前账号有未保存的修改。\n选择“是”保存后继续；“否”放弃修改；“取消”留在当前编辑。",MessageBoxButton.YesNoCancel);
   if(choice==MessageBoxResult.Cancel||Busy()||!SameEditor(account,id,adding))return false;
@@ -331,7 +457,7 @@ internal class Dashboard : Window {
  void ChangeMonth(int step){DateTime target=month.AddMonths(step),now=Store.Now();if(target>=CalendarStart(now)&&target<=new DateTime(now.Year,now.Month,1)){month=target;RefreshCalendar();}}
  static string StateText(string state){if(state=="success")return "成功";if(state=="failed")return "失败";if(state=="pending")return "无结果记录";return state==null?"无记录":"未识别状态";}
  static string StateColor(string state){return state=="success"?"#E5F5EA":state=="failed"?"#FBEAEA":"#F4F6F9";}
- internal bool HasEdits{get{return dirty;}}
+ internal bool HasEdits{get{return dirty||cloudDirty;}}
  internal void PlanChanged(){
   var account=Selected;
   if(account!=null)Find<CheckBox>("AutoEnabled").IsChecked=account.Enabled;
@@ -402,10 +528,11 @@ internal class Dashboard : Window {
   }
  }
  internal string SafeLog(string value){
-  string text=value??"";foreach(var account in config.Accounts){if(!String.IsNullOrEmpty(account.ApiAccount))text=text.Replace(account.ApiAccount,"[账号已隐藏]");if(!String.IsNullOrEmpty(account.ApiSecret))text=text.Replace(account.ApiSecret,"[凭据已隐藏]");}
+  string text=Regex.Replace(value??"",@"(?i)[a-f0-9]{64,}","[密钥已隐藏]");
+  foreach(var account in config.Accounts){if(!String.IsNullOrEmpty(account.ApiAccount))text=text.Replace(account.ApiAccount,"[账号已隐藏]");if(!String.IsNullOrEmpty(account.ApiSecret))text=text.Replace(account.ApiSecret,"[凭据已隐藏]");}
   string password=Find<PasswordBox>("LoginPassword").Password;if(password.Length>0)text=text.Replace(password,"[密码已隐藏]");
   string revealed=Find<TextBox>("RevealedPassword").Text;if(revealed.Length>0)text=text.Replace(revealed,"[密码已隐藏]");
-  return Regex.Replace(text,@"(?i)(password|passwd|token|cookie|authorization|secret|密码|验证码)\s*[:=：]\s*[^\s,;]+","$1=[已隐藏]");
+  return Regex.Replace(text,@"(?i)(password|passwd|token|cookie|authorization|secret|密码|验证码|密钥)\s*[:=：]\s*(?:Bearer\s+)?[^\s,;]+","$1=[已隐藏]");
  }
  void LoadLogs(){try{
   string date=selectedLogDate;if(date==null)return;string path=Store.FilePath("运行日志.txt");var recent=new Queue<string>(4000);

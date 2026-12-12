@@ -32,6 +32,7 @@ class Engine {
  sealed class Work {public readonly CancellationTokenSource Cancel=new CancellationTokenSource();public readonly TaskCompletionSource<bool> Done=new TaskCompletionSource<bool>();}
  readonly Dictionary<string,Work> active=new Dictionary<string,Work>();bool interruptRequested;
  public bool IsBusy{get{lock(sync)return active.Count>0;}}
+ internal Func<bool> AutoAllowed=()=>true;
  internal Func<DateTime> Clock=Store.Now;
  internal Func<Account,Dictionary<string,string>> ReadHistory=Store.History;
  internal Action<Account,DateTime,string> WriteRecord=Store.Record;
@@ -61,6 +62,7 @@ class Engine {
   catch{State("该账号的签到结果未能写入本地日历。");}
  }
  public async Task Tick(){
+  if(!AutoAllowed())return;
   var tasks=new List<Task>();var seen=new HashSet<string>();
   foreach(var source in config.Accounts.ToArray()){
    var account=Snapshot(source);
@@ -70,7 +72,7 @@ class Engine {
   await Task.WhenAll(tasks);
  }
  public Task ScheduleSaved(Account account){
-  if(account==null)return Task.FromResult(false);
+  if(account==null||!AutoAllowed())return Task.FromResult(false);
   account=Snapshot(account);
   DateTime now=Clock();
   if(!config.AutomationEnabled||!Rules.Due(account,now)||Completed(account,now))return Task.FromResult(false);
@@ -105,7 +107,7 @@ class Engine {
  }
  async Task CheckCore(Account account,bool dry,bool interactive,bool manual,CancellationTokenSource cancellation){
   DateTime started=Clock();
-  if(!manual&&(!config.AutomationEnabled||!Rules.Due(account,started)||Completed(account,started)))return;
+  if(!manual&&(!AutoAllowed()||!config.AutomationEnabled||!Rules.Due(account,started)||Completed(account,started)))return;
   using(Operation.Use(cancellation.Token,started))try{
    Operation.Throw();
    if(!dry&&!Rules.InWindow(started)){State("当前不在签到时段，可检查连接验证登录。");return;}
@@ -195,6 +197,15 @@ class MainController {
   ui.IsBusy=()=>engine.IsBusy||(updating&&!preparingExit);ui.ReadStartup=Startup.Enabled;ui.WriteStartup=Startup.Set;
   ui.CheckRequested=async account=>{if(!updating)await engine.Check(account,false,true);};
   ui.ProbeRequested=async account=>{if(!updating)await engine.Check(account,true,true);};
+  var cloud=new CloudSync(config,()=>quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged,ui.CloudStatus);
+  engine.AutoAllowed=()=>cloud.Ready;
+  Action loadCloud=delegate{
+   var binding=config.Cloud;
+   ui.LoadCloud(binding!=null,binding==null?"":binding.Url,binding==null?"school-pc":binding.Device,binding!=null&&!String.IsNullOrEmpty(binding.ProtectedToken));
+  };
+  ui.SaveCloud=(enabled,url,id,key)=>{if(cloud.Configure(enabled,url,id,key))loadCloud();};
+  ui.SyncCloud=async choice=>{await cloud.Poll(choice);};
+  loadCloud();
   ui.AccountSaved=async account=>{await engine.ScheduleSaved(account);};
   updateFlow=new UpdateCoordinator(config){Status=ui.RefreshStatus,Log=Store.Log,IsQuit=()=>quit,SetUpdating=value=>updating=value,Prompt=ShowUpdatePrompt,Interrupt=engine.Interrupt,Install=UpdateClient.StartInstall,Quit=Quit,
    PrepareExit=delegate{preparingExit=true;try{return ui.PrepareExit();}finally{preparingExit=false;}}};
@@ -219,12 +230,12 @@ class MainController {
   ui.SizeChanged+=delegate{SaveWindowGeometry();};ui.StateChanged+=delegate{SaveWindowGeometry();};
   showRequests=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};showRequests.Tick+=delegate{if(Program.ShowRequest.WaitOne(0))Show();};showRequests.Start();
   timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
-  timer.Tick+=async delegate{var cache=updateMaintenance.Tick(DateTime.UtcNow);if(Store.MaintainLog())ui.RefreshCalendar();if(!updating)await engine.Tick();await cache;};timer.Start();
+  timer.Tick+=async delegate{var cache=updateMaintenance.Tick(DateTime.UtcNow);if(Store.MaintainLog())ui.RefreshCalendar();if(!updating){await cloud.Tick();if(!updating&&!quit)await engine.Tick();}await cache;};timer.Start();
   try{server=AgentServer.StartConfigured(agent,ui.Dispatcher);}
   catch{Store.Log("计划 API 启动失败，请检查配置、端口和证书。");ui.RefreshStatus("计划 API 启动失败，请检查配置、端口和证书。");}
   if(!hidden)Show();
   Wpf.Application.Current.Dispatcher.BeginInvoke(new Action(async delegate{await CheckForUpdate(true);}));
-  Wpf.Application.Current.Dispatcher.BeginInvoke(new Action(async delegate{if(!updating)await engine.Tick();}));
+  Wpf.Application.Current.Dispatcher.BeginInvoke(new Action(async delegate{if(!updating){await cloud.Tick();if(!updating&&!quit)await engine.Tick();}}));
  }
  void Show(){ui.Show();if(ui.WindowState==Wpf.WindowState.Minimized)ui.WindowState=Wpf.WindowState.Normal;ui.Activate();}
  void Quit(){quit=true;preparingExit=true;try{ui.Close();}finally{preparingExit=false;}if(!windowClosed){quit=false;updating=false;return;}if(server!=null)server.Dispose();timer.Stop();showRequests.Stop();tray.Visible=false;tray.Dispose();Wpf.Application.Current.Shutdown();}

@@ -23,6 +23,12 @@ Windows 桌面端通过智汇福大接口查询和提交晚点名。可以在同
 
 [个人 fork](https://github.com/Veiluna/fzu-attendance-assistant) · [上游桌面项目](https://github.com/shuiyilianmian17/fzu-attendance-assistant) · [签到接口代码来源](https://github.com/BOY-Chinese/fzu-evening-rollcall)
 
+## 云端同步
+
+v1.4.0 支持 Windows 客户端主动向 Cloudflare Workers 和 D1 同步匿名计划，无需给客户端开放入站端口。功能默认关闭。启用后，未确认新计划时会暂缓自动执行。
+
+[接入和自部署说明](docs/cloud-sync.md) · [云端 OpenAPI](docs/cloud-openapi.json) · [Worker 源码](cloud/worker.mjs)
+
 ## Agent 计划接口
 
 可通过远程 HTTPS 暂停或恢复自动签到，按账号调整今天或未来日期的计划。默认关闭。参见 [配置和调用说明](docs/agent-api.md) 与 [OpenAPI 定义](docs/agent-openapi.json)。

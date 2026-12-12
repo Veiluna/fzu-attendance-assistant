@@ -12,7 +12,71 @@ static class DashboardTests {
  static int checks;
  static void Require(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void Click(Dashboard view,string name){view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
- public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();CloudSettings();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ static void CloudSettings(){
+  var a=new Account{Label="测试甲",ApiAccount="fake-cloud-a"};var b=new Account{Label="测试乙",ApiAccount="fake-cloud-b"};
+  var config=new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id};
+  var view=new Dashboard(config);view.Persist=delegate{};
+  var tabs=view.Find<TabControl>("MainTabs");
+  var enabled=view.Find<CheckBox>("CloudEnabled");var url=view.Find<TextBox>("CloudUrl");
+  var id=view.Find<TextBox>("CloudDevice");var key=view.Find<PasswordBox>("CloudToken");
+  var status=view.Find<TextBlock>("CloudMessage");var sync=view.Find<Button>("SyncNow");
+  string token=new string('a',64),target="https://sync.example.test",sent=null;
+  int saves=0;var modes=new List<string>();view.SyncCloud=modes.Add;
+  view.SaveCloud=delegate(bool on,string address,string device,string secret){
+   saves++;sent=secret;view.LoadCloud(on,on?address:"",on?device:"school-pc",on);
+  };
+  try{
+   Require(tabs.Items.Cast<TabItem>().Select(tab=>tab.Header as string).SequenceEqual(new[]{"签到月历","账号设置","最近七天日志","云端同步"}),"云端同步追加到原页面之后");
+   tabs.SelectedIndex=3;view.LoadCloud(false,"","school-pc",false);
+   Require(!view.HasEdits&&enabled.IsChecked==false&&!sync.IsEnabled&&id.Text=="school-pc","初始禁用且没有草稿");
+   view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();view.UpdateLayout();
+   var scroll=view.Find<ScrollViewer>("CloudScroll");
+   Require(scroll.ScrollableHeight==0&&scroll.ScrollableWidth==0,"默认窗口可直接看到保存按钮");
+   enabled.IsChecked=true;url.Text="http://sync.example.test";key.Password=token;Click(view,"SaveCloudSettings");
+   Require(saves==0&&view.HasEdits&&!sync.IsEnabled,"拒绝明文地址，草稿不能用于同步");
+   foreach(string address in new[]{"https://sync.example.test:0","https://sync.example.test/path","https://u@sync.example.test","https://sync.example.test?query"}){
+    url.Text=address;key.Password=token;Click(view,"SaveCloudSettings");
+    Require(saves==0,"拒绝错误端口、非根路径、账号信息和查询参数");
+   }
+   url.Text=target;Require(key.Password=="","变更地址后清理已输入的设备密钥");
+   key.Password="bad";Click(view,"SaveCloudSettings");Require(saves==0,"拒绝无效密钥");
+   key.Password=token;Click(view,"SaveCloudSettings");
+   Require(saves==1&&sent==token&&!view.HasEdits&&key.Password==""&&sync.IsEnabled,"保存成功后清空密钥输入框，允许同步");
+   Require(view.Find<TextBlock>("CloudTokenHint").Text.Contains("留空"),"已保存密钥不回填，提示留空保留");
+   Click(view,"SyncNow");Click(view,"UseLocalPlan");Require(modes.SequenceEqual(new[]{"normal"}),"无冲突时只允许普通同步");
+   view.CloudStatus("Authorization: Bearer "+token+" "+a.ApiAccount,true);
+   Require(!status.Text.Contains(token)&&!status.Text.Contains(a.ApiAccount)&&!view.SafeLog("token="+token).Contains(token),"同步状态和日志隐藏账号与令牌");
+   Require(view.Find<WrapPanel>("CloudConflict").Visibility==Visibility.Visible,"冲突时展示两种处理选项");
+   view.CloudStatus("本机和云端都修改了计划，请选择要保留的版本。",true);view.UpdateLayout();
+   Require(scroll.ScrollableHeight==0,"默认窗口的冲突操作和保存按钮均完整显示");
+   view.Width=view.MinWidth;view.Height=view.MinHeight;view.UpdateLayout();
+   Require(scroll.ScrollableWidth==0&&scroll.VerticalScrollBarVisibility==ScrollBarVisibility.Auto&&
+    view.Find<Button>("UseRemotePlan").ActualWidth>0&&view.Find<Button>("SaveCloudSettings").ActualWidth>0,"最小窗口支持纵向滚动，操作无需水平滚动");
+   view.Ask=delegate{return MessageBoxResult.No;};Click(view,"UseRemotePlan");Require(modes.Count==1,"冲突处理可放弃");
+   view.Ask=delegate{view.CloudStatus("冲突已变化",true);return MessageBoxResult.Yes;};Click(view,"UseLocalPlan");
+   Require(modes.Count==1,"确认期间冲突已更新，不再执行旧请求");
+   view.Ask=delegate{return MessageBoxResult.Yes;};Click(view,"UseLocalPlan");view.CloudStatus("再次冲突",true);Click(view,"UseRemotePlan");
+   Require(modes.SequenceEqual(new[]{"normal","local","remote"}),"二次确认后分别使用本机和云端计划");
+   view.CloudStatus("同步完成",false);id.Text="other-pc";Click(view,"SaveCloudSettings");Click(view,"SyncNow");
+   Require(saves==1&&modes.Count==3&&view.HasEdits,"设备 ID 变更时不复用旧密钥");
+   id.Text="school-pc";url.Text="https://other.example.test";Click(view,"SaveCloudSettings");
+   Require(saves==1,"更换地址不能复用旧密钥");
+   key.Password=token;view.Ask=delegate{return MessageBoxResult.Cancel;};tabs.SelectedIndex=0;view.Find<ListBox>("AccountsList").SelectedIndex=1;
+   Require(tabs.SelectedIndex==3&&config.SelectedId==a.Id&&!view.PrepareExit()&&key.Password==token,"取消离开时保留设置草稿、页面和当前账号");
+   view.Ask=delegate{return MessageBoxResult.No;};tabs.SelectedIndex=1;
+   Require(!view.HasEdits&&tabs.SelectedIndex==1&&url.Text==target&&key.Password=="","放弃云端草稿恢复保存值并清除密钥");
+   view.Find<TextBox>("AccountLabel").Text="账号草稿";view.Ask=delegate{return MessageBoxResult.Cancel;};tabs.SelectedIndex=3;
+   Require(tabs.SelectedIndex==1&&view.HasEdits&&view.Find<TextBox>("AccountLabel").Text=="账号草稿","进入云端同步前保护账号草稿");
+   view.Ask=delegate{return MessageBoxResult.No;};tabs.SelectedIndex=3;
+   enabled.IsChecked=false;Click(view,"SaveCloudSettings");Require(saves==1&&view.HasEdits,"取消解绑保留已保存设置");
+   view.Ask=delegate{return MessageBoxResult.Yes;};Click(view,"SaveCloudSettings");
+   Require(saves==2&&sent==""&&!view.HasEdits&&url.Text==""&&!sync.IsEnabled,"确认解绑时不重发密钥");
+   enabled.IsChecked=true;url.Text=target;key.Password=token;
+   view.SaveCloud=delegate{throw new InvalidOperationException(token);};
+   Require(!view.PrepareExit()&&view.HasEdits&&!status.Text.Contains(token),"保存异常不丢失草稿、不显示异常详情");
+  }finally{view.Ask=delegate{return MessageBoxResult.No;};view.Close();}
+ }
  static void UpdateSourceSettings(){
   string settings=Store.FilePath("settings.json");System.IO.File.WriteAllText(settings,"{\"Accounts\":[],\"SkippedUpdateVersion\":\"8.0.0\"}");
   var compatible=Store.Read();Require(compatible.UpdateSource==UpdateClient.DefaultSource&&compatible.SkippedUpdateVersion=="8.0.0","既有多账号配置缺少来源时采用自己的仓库");
@@ -319,7 +383,9 @@ static class DashboardTests {
     var tabs=view.Find<TabControl>("MainTabs");
     tabs.SelectedIndex=1;RenderClient(view,dir,"accounts");
     tabs.SelectedIndex=2;RenderClient(view,dir,"logs");
-    tabs.SelectedIndex=0;view.Width=view.MinWidth;view.Height=view.MinHeight;
+    tabs.SelectedIndex=3;view.LoadCloud(true,"https://sync.example.test","school-pc",true);
+    view.CloudStatus("本机和云端都修改了计划，请选择要保留的版本。",true);RenderClient(view,dir,"cloud");
+    view.Width=view.MinWidth;view.Height=view.MinHeight;RenderClient(view,dir,"minimum-cloud");tabs.SelectedIndex=0;
     RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar");
     SaveLongUpdateSource(view);
     RequireCalendarFits(view);RenderClient(view,dir,"minimum-calendar-long-feedback");

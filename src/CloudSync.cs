@@ -1,0 +1,248 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace FzuAttendance {
+public sealed class CloudBinding {
+ public string Url="",Device="",ProtectedToken="",Digest="";
+ public long Revision;
+ public long PendingRevision,ConflictRevision;
+ public bool Rebind;
+ internal static string Endpoint(string address){
+  Uri uri;
+  if(!Uri.TryCreate(address,UriKind.Absolute,out uri)||uri.Port<=0||
+     !Regex.IsMatch(address,@"\Ahttps://[a-zA-Z0-9][a-zA-Z0-9.-]*(?::[0-9]{1,5})?/?\z"))throw new InvalidDataException();
+  return uri.GetLeftPart(UriPartial.Authority);
+ }
+ internal static void Validate(string id,string key){
+  if(!Regex.IsMatch(id,@"\A[a-z0-9-]{1,48}\z")||!Regex.IsMatch(key,@"\A[a-f0-9]{64}\z"))throw new InvalidDataException();
+ }
+ byte[] Context(){return Encoding.UTF8.GetBytes("FzuCloud/v1/"+Url+"/"+Device);}
+ internal void SetToken(string value){
+  Validate(Device,value);
+  ProtectedToken=Convert.ToBase64String(ProtectedData.Protect(Encoding.ASCII.GetBytes(value),Context(),DataProtectionScope.CurrentUser));
+ }
+ internal string Token(){
+  if(Endpoint(Url)!=Url)throw new InvalidDataException();
+  string key=Encoding.ASCII.GetString(ProtectedData.Unprotect(Convert.FromBase64String(ProtectedToken),Context(),DataProtectionScope.CurrentUser));
+  Validate(Device,key);return key;
+ }
+ internal CloudBinding Copy(){return (CloudBinding)MemberwiseClone();}
+}
+internal sealed class CloudResponse {
+ internal readonly int Code;
+ internal readonly string Body;
+ internal CloudResponse(int code,string body){Code=code;Body=body;}
+ internal static Task<CloudResponse> Post(CloudBinding cloud,string body){
+  return Task.Run(delegate{
+   string token=cloud.Token();
+   ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
+   var request=(HttpWebRequest)WebRequest.Create(cloud.Url+"/v1/devices/"+cloud.Device+"/sync");
+   request.Method="POST";request.AllowAutoRedirect=false;request.ContentType="application/json";
+   request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/1.4";
+   request.Headers["Authorization"]="Bearer "+token;
+   byte[] bytes=Encoding.UTF8.GetBytes(body);
+   if(bytes.Length>131072)throw new InvalidDataException();
+   request.ContentLength=bytes.Length;
+   HttpWebResponse response;
+   try{
+    using(var output=request.GetRequestStream())output.Write(bytes,0,bytes.Length);
+    response=(HttpWebResponse)request.GetResponse();
+   }
+   catch(WebException error){response=error.Response as HttpWebResponse;if(response==null)throw;}
+   using(response)using(var input=response.GetResponseStream())using(var data=new MemoryStream()){
+    byte[] buffer=new byte[4096];int count;
+    while((count=input.Read(buffer,0,buffer.Length))>0){
+     if(data.Length+count>131072)throw new InvalidDataException();
+     data.Write(buffer,0,count);
+    }
+    return new CloudResponse((int)response.StatusCode,new UTF8Encoding(false,true).GetString(data.ToArray()));
+   }
+  });
+ }
+}
+internal sealed class CloudSync {
+ readonly Config config;
+ readonly Func<bool> blocked;
+ readonly Action changed;
+ readonly Action<string,bool> status;
+ internal Func<CloudBinding,string,Task<CloudResponse>> Send=CloudResponse.Post;
+ DateTime next,verified;
+ bool running,confirmed;
+ long conflict;
+ int failures;
+ string confirmedDigest;
+ static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
+ internal CloudSync(Config config,Func<bool> blocked,Action changed,Action<string,bool> status){
+  this.config=config;this.blocked=blocked;this.changed=changed;this.status=status;
+ }
+ // A fresh poll is mandatory after launch, a long sleep or crossing a due minute.
+ internal bool Ready{
+  get{
+   if(config.Cloud==null)return true;
+   var now=Store.Now();
+   return confirmed&&!running&&now>=verified&&now<next&&now.Ticks/TimeSpan.TicksPerMinute==verified.Ticks/TimeSpan.TicksPerMinute
+    &&confirmedDigest==Digest(config);
+  }
+ }
+ internal bool Configure(bool enabled,string url,string id,string token){
+  try{
+   CloudBinding nextBinding=null;
+   if(enabled){
+    string address=CloudBinding.Endpoint(url.Trim());id=id.Trim();
+    var old=config.Cloud;
+    bool same=old!=null&&old.Url==address&&old.Device==id;
+    if(same&&old.Rebind){status("请先解绑已重置的设备，再重新绑定。",false);return false;}
+    nextBinding=same?old.Copy():new CloudBinding{Url=address,Device=id};
+    if(!same||token.Length>0)nextBinding.SetToken(token);
+    else nextBinding.Token();
+   }
+   Store.SaveCloud(config,nextBinding,null);
+   next=DateTime.MinValue;confirmed=false;conflict=0;failures=0;
+   return true;
+  }catch{status("保存失败，请检查 HTTPS 地址、设备 ID、密钥和本地配置。",conflict>0);return false;}
+ }
+ static string Day(DateTime day){return day.ToString("yyyy-MM-dd",Inv);}
+ static object Plan(Config c,string cutoff){
+  return new{enabled=c.AutomationEnabled,accounts=c.Accounts.Select(a=>new{
+   id=a.Id,enabled=a.Enabled,time=a.Time,
+   plans=a.Plans.Where(p=>String.CompareOrdinal(p.Key,cutoff)>=0).OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary(p=>p.Key,p=>p.Value)
+  }).ToArray()};
+ }
+ static string Digest(Config c){
+  using(var sha=SHA256.Create())return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(Store.Json.Serialize(Plan(c,"")))));
+ }
+ static Dictionary<string,object> Fields(object raw,params string[] keys){
+  var map=raw as Dictionary<string,object>;
+  if(map==null||map.Count!=keys.Length||keys.Any(k=>!map.ContainsKey(k)))throw new InvalidDataException();
+  return map;
+ }
+ static long Version(object value){
+  if(!(value is int||value is long)||Convert.ToInt64(value)<=0)throw new InvalidDataException();
+  return Convert.ToInt64(value);
+ }
+ static Config ParsePlan(Config current,object raw,string cutoff){
+  var plan=Fields(raw,"enabled","accounts");
+  var rows=plan["accounts"] as object[];
+  if(rows==null||rows.Length!=current.Accounts.Count)throw new InvalidDataException();
+  var parsed=new Config{AutomationEnabled=(bool)plan["enabled"]};
+  foreach(var row in rows){
+   var data=Fields(row,"id","enabled","time","plans");
+   var original=current.Accounts[parsed.Accounts.Count];
+   if((string)data["id"]!=original.Id||(string)data["time"]!=original.Time)throw new InvalidDataException();
+   var account=new Account{Id=original.Id,Time=original.Time,Enabled=(bool)data["enabled"]};
+   foreach(var pair in (Dictionary<string,object>)data["plans"]){
+    string value=pair.Value as string;DateTime date;
+    if(!DateTime.TryParseExact(pair.Key,"yyyy-MM-dd",Inv,DateTimeStyles.None,out date)||
+       (value!="skip"&&!Rules.ValidTime(value)))throw new InvalidDataException();
+    if(String.CompareOrdinal(pair.Key,cutoff)>=0)account.Plans.Add(pair.Key,value);
+   }
+   parsed.Accounts.Add(account);
+  }
+  return parsed;
+ }
+ internal Task Tick(){
+  if(config.Cloud==null||running||conflict!=0)return Task.FromResult(false);
+  var now=Store.Now();
+  if(now<next&&(!confirmed||Ready)&&now>=verified)return Task.FromResult(false);
+  return Poll("normal");
+ }
+ void Wait(string message){
+  confirmed=false;var now=Store.Now();verified=now;
+  next=now.AddSeconds(Math.Min(120,5*(1<<Math.Min(failures++,5))));
+  status(message+" 自动签到暂缓。",conflict>0);
+ }
+ void Conflict(CloudBinding binding,long rev,string message){
+  var saved=binding.Copy();saved.ConflictRevision=rev;
+  Store.SaveCloud(config,saved,null);conflict=rev;Wait(message);
+ }
+ void RequireRebind(CloudBinding previous){
+  conflict=0;confirmed=false;
+  var marked=previous.Copy();marked.Rebind=true;marked.ConflictRevision=0;
+  Store.SaveCloud(config,marked,null);
+  Wait("设备记录已重建或版本回退，请核实服务并重新绑定。");
+ }
+ internal async Task Poll(string choice){
+  if(config.Cloud==null||running)return;
+  if(config.Cloud.Rebind){Wait("请核实云端并重新绑定设备，无法继续同步。");return;}
+  conflict=config.Cloud.ConflictRevision;
+  if(choice=="normal"&&conflict>0){Wait("云端和本机计划存在冲突，请先选择保留哪一方。");return;}
+  if(choice!="normal"&&conflict==0)return;
+  if(blocked()){confirmed=false;next=Store.Now().AddSeconds(3);verified=Store.Now();status("请先保存本地编辑或等待当前操作完成，自动签到暂缓。",conflict>0);return;}
+  running=true;confirmed=false;
+  var binding=config.Cloud;
+  try{
+   long proposed=choice=="normal"?Math.Max(binding.PendingRevision,binding.Revision):conflict;
+   for(int attempt=0;attempt<2;attempt++){
+    var sent=Store.Now();
+    string before=Digest(config),today=Day(sent);
+    bool dirty=choice=="local"||(choice=="normal"&&(binding.PendingRevision>0||(binding.Revision>0&&binding.Digest!=before)));
+    // A lost reply must not turn a subsequent local undo into a clean pull.
+    if(dirty&&(binding.PendingRevision!=proposed||binding.ConflictRevision!=0)){
+     var pending=binding.Copy();pending.PendingRevision=proposed;pending.ConflictRevision=0;
+     Store.SaveCloud(config,pending,null);binding=pending;conflict=0;
+    }else if(!Store.SaveAutomation(config,null,config.AutomationEnabled,null,false)){
+     Wait("本地配置已被其他程序修改，请重新打开助手。");return;
+    }
+    string body=Store.Json.Serialize(new{revision=proposed,dirty=dirty,plan=Plan(config,today)});
+    var response=await Send(binding,body);
+    if(config.Cloud!=binding)return;
+    var received=Store.Now();
+    var expiry=sent.AddSeconds(Rules.InWindow(sent)?10:30);
+    if(received<sent||received>=expiry||sent.Ticks/TimeSpan.TicksPerMinute!=received.Ticks/TimeSpan.TicksPerMinute){
+     next=DateTime.MinValue;verified=received;status("上一响应已过期，正在重新核对计划。",conflict>0);return;
+    }
+    if(blocked()||before!=Digest(config)){Wait("本地状态已变化，稍后重新同步。");return;}
+    if(response.Code==409){
+     var raw=Store.Json.DeserializeObject(response.Body) as Dictionary<string,object>;
+     if(raw!=null&&raw.Count==1&&raw.ContainsKey("error")&&(string)raw["error"]=="rebind_required"){
+      RequireRebind(binding);return;
+     }
+     var error=Fields(raw,"error","revision");
+     if((string)error["error"]!="conflict")throw new InvalidDataException();
+     long latest=Version(error["revision"]);
+     if(latest<binding.Revision||latest<proposed){RequireRebind(binding);return;}
+     Conflict(binding,latest,"云端和本机计划存在冲突，需选择保留哪一方。");return;
+    }
+    if(response.Code!=200){Wait("同步请求失败（HTTP "+response.Code+"），请检查服务与设备密钥。");return;}
+    var data=Fields(Store.Json.DeserializeObject(response.Body),"revision","plan");
+    long rev=Version(data["revision"]);
+    if(rev<binding.Revision||rev<proposed){RequireRebind(binding);return;}
+    Config plan;
+    try{plan=ParsePlan(config,data["plan"],today);}
+    catch(InvalidDataException){
+     if(rev==binding.Revision&&!dirty){RequireRebind(binding);return;}
+     Conflict(binding,rev,"账号列表、默认时间或计划不匹配，请核对后使用本机计划。");return;
+    }
+    string digest=Digest(plan);
+    bool differs=Store.Json.Serialize(Plan(plan,today))!=Store.Json.Serialize(Plan(config,today));
+    if(choice=="normal"&&rev==binding.Revision&&differs&&!dirty){RequireRebind(binding);return;}
+    if(dirty&&differs){
+     Conflict(binding,rev,"本机修改未获确认，请核对两端计划。");return;
+    }
+    bool acknowledged=proposed==rev&&before==digest;
+    if(binding.ConflictRevision>0||binding.PendingRevision>0||binding.Revision!=rev||before!=digest||binding.Digest!=digest){
+     var updated=binding.Copy();updated.Revision=rev;updated.Digest=digest;updated.PendingRevision=0;updated.ConflictRevision=0;
+     Store.SaveCloud(config,updated,plan);binding=updated;
+     if(before!=digest)changed();
+    }
+    conflict=0;proposed=rev;choice="normal";
+    if(acknowledged){
+     verified=sent;confirmed=true;confirmedDigest=digest;failures=0;
+     next=expiry;
+     status("已同步 · 版本 "+rev+" · 北京时间 "+verified.ToString("HH:mm:ss",Inv),false);return;
+    }
+   }
+   Wait("计划已保存，正在等待下一次确认。");
+  }catch{if(config.Cloud==binding)Wait("同步未完成，请检查网络、密钥及本地存储。");}
+  finally{running=false;}
+ }
+}
+}
