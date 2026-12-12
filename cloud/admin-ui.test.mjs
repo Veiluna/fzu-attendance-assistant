@@ -18,7 +18,7 @@ const device = { id, note: "<img onerror=alert(1)>", revision: 5, appliedRevisio
 const list = {devices:[device], codes:[]};
 
 // 在隔离上下文执行浏览器收到的原脚本，只提供页面使用的 DOM 操作。
-function mount(reply = () => list) {
+function mount(reply = () => list, revoke = () => ({ok:true})) {
   class Element {
     value = "";
     textContent = "";
@@ -33,7 +33,7 @@ function mount(reply = () => list) {
   }
   const ids = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), m => [m[1], new Element()]));
   const el = name => { assert.ok(ids.has(name), name); return ids.get(name); };
-  const calls = [], timers = new Map(), events = new Element();
+  const logouts = [], calls = [], timers = new Map(), events = new Element();
   let now = Date.now();
   const context = {
     document: Object.assign(new Element(), { getElementById: el, createElement: () => new Element() }),
@@ -41,13 +41,17 @@ function mount(reply = () => list) {
     TextEncoder, AbortController, Date: class extends Date { static now() {return now;} },
     clearTimeout: handle => timers.delete(handle), setTimeout(fn, ms) {timers.set(fn, ms); return fn;},
     async fetch(path, options) {
-      calls.push({path, options});
+      if (path.endsWith("/logout")) {
+        logouts.push(options);
+        const result = await revoke();
+        return {ok:true,json:async()=>result};
+      } else calls.push({path, options});
       const result = await reply(path, options);
       return { ok:true, status:200, json: async () => result };
     }
   };
   vm.runInNewContext(js, context);
-  return {el, calls, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
+  return {el, calls, logouts, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
     expire() { now += 900001; for (const [fn, ms] of [...timers]) if (ms === 900000) fn(); }};
 }
 
@@ -185,6 +189,79 @@ test("重置时管理员认证失效，先保留密钥，关闭即退出", async
   assert.equal(el("panel").hidden,true);
   assert.equal(el("devices").children.length,0);
   assert.equal(el("deviceKey").value,"");
+});
+
+test("选择记住时只在登录传管理员密钥，之后用同源 Cookie，退出撤销", async () => {
+  const {el,calls,login,logouts} = mount((path,options) => path.endsWith("/devices") ? list : {ok:true});
+  el("remember").checked = true;
+  await login();
+  assert.equal(calls[0].path,"/admin/api/session");
+  assert.equal(calls[0].options.headers.Authorization,"Bearer "+key);
+  assert.equal(calls[1].options.headers.Authorization,undefined);
+  assert.equal(calls[1].options.credentials,"same-origin");
+  assert.equal(calls[1].options.headers["X-Admin-Session"],"1");
+  assert.equal(el("panel").hidden,false);
+  await el("logout").onclick();
+  assert.equal(logouts.length,1);
+  assert.equal(el("panel").hidden,true);
+  assert.equal(el("devices").children.length,0);
+});
+
+test("重新打开时恢复会话，不回填密钥，关闭标签不会撤销会话", async () => {
+  const {el,calls,events} = mount(path => path.endsWith("/session") ? {authenticated:true} : list);
+  await events.onpageshow();
+  assert.equal(el("panel").hidden,false);
+  assert.equal(el("token").value,"");
+  assert.ok(calls.every(c=>c.options.headers.Authorization === undefined));
+  events.onpagehide();
+  assert.equal(el("devices").children.length,0);
+  assert.equal(calls.length,2);
+});
+
+test("未登录只探测会话，退出失败告知仍需撤销", async () => {
+  const {el,calls,events,login} = mount(path => {
+    if (path.endsWith("/devices")) return list;
+    return calls.length===1 ? {authenticated:false} : {ok:true};
+  },()=>{throw new Error("offline");});
+  await events.onpageshow();
+  assert.equal(calls.length,1);
+  el("remember").checked = true;
+  await login();
+  await el("logout").onclick();
+  assert.equal(el("panel").hidden,true);
+  assert.match(el("loginError").textContent,/未确认/);
+});
+
+test("自动探测失败后临时登录和显式退出都清理旧 Cookie",async()=>{
+  const {el,events,login,logouts}=mount(path=>{
+    if(path.endsWith("/session")) throw new Error("offline");
+    return list;
+  });
+  await events.onpageshow();
+  await login();
+  assert.equal(logouts.length,1);
+  assert.equal(el("panel").hidden,false);
+  await el("logout").onclick();
+  assert.equal(logouts.length,2);
+  assert.ok(logouts.every(o=>o.credentials==="same-origin"&&o.method==="POST"));
+});
+test("签发结果未知时提示撤销可能已持久化的会话",async()=>{
+  const {el,login,logouts}=mount(()=>{throw new Error("lost");});
+  el("remember").checked=true;
+  await login();
+  assert.equal(el("retryLogout").hidden,false);
+  await el("retryLogout").onclick();
+  assert.equal(logouts.length,1);
+});
+test("匿名账号默认显示序号和短 ID，完整 ID 可展开核对",async()=>{
+  const account = {id:"a".repeat(32),enabled:true,time:"21:05",plans:{}};
+  const {el,login}=mount(path=>path.endsWith(id)?{device,plan:{enabled:true,accounts:[account]}}:list);
+  await login();
+  await el("devices").children[0].children.at(-1).onclick();
+  const entry=el("plan").children[2];
+  assert.match(entry.children[0].textContent,/账号 1/);
+  assert.ok(!entry.children[0].textContent.includes(account.id));
+  assert.equal(entry.children[2].children[1].textContent,account.id);
 });
 
 test("删除结果不确定时保留提示，阻止原地重复提交", async () => {

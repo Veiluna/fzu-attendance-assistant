@@ -46,3 +46,12 @@ BEGIN
   UPDATE enrollment_codes SET expires_at=0 WHERE device_id=OLD.id AND expires_at>0;
 END;
 INSERT OR IGNORE INTO device_admin(device_id) SELECT id FROM devices;
+
+-- Admin sessions
+-- 仅保存会话摘要和管理员密钥的二次摘要。过期时间为固定的 Unix 秒。
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  session_hash TEXT PRIMARY KEY NOT NULL CHECK (length(session_hash) = 64 AND session_hash NOT GLOB '*[^0-9a-f]*'),
+  admin_binding TEXT NOT NULL CHECK (length(admin_binding) = 64 AND admin_binding NOT GLOB '*[^0-9a-f]*'),
+  expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at >= 0)
+);
+CREATE INDEX IF NOT EXISTS admin_sessions_expiry ON admin_sessions(expires_at);

@@ -1,13 +1,16 @@
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace FzuAttendance {
@@ -27,6 +30,59 @@ internal interface IDeviceManager {
  void Export(string path);
 }
 
+// 直接写入 HGLOBAL，避免 WPF/OLE 转换自定义剪贴板格式。测试替换所有 user32 调用。
+internal sealed class KeyClipboard {
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+ [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+ [DllImport("user32.dll")] static extern bool EmptyClipboard();
+ [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format,IntPtr handle);
+ [DllImport("user32.dll")] static extern bool CloseClipboard();
+ [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags,UIntPtr bytes);
+ [DllImport("kernel32.dll")] internal static extern IntPtr GlobalLock(IntPtr handle);
+ [DllImport("kernel32.dll")] internal static extern bool GlobalUnlock(IntPtr handle);
+ [DllImport("kernel32.dll")] internal static extern IntPtr GlobalFree(IntPtr handle);
+ internal Func<string,uint> Register=RegisterClipboardFormat;
+ internal Func<IntPtr,bool> Open=OpenClipboard;
+ internal Func<bool> Empty=EmptyClipboard,Close=CloseClipboard;
+ internal Func<uint,IntPtr,IntPtr> Set=SetClipboardData;
+
+ bool Put(uint format,string text){
+  const uint MovableZeroed=0x0042; // GMEM_MOVEABLE | GMEM_ZEROINIT，预留 UTF-16 终止符
+  int bytes=text==null?4:checked((text.Length+1)*2);
+  IntPtr block=GlobalAlloc(MovableZeroed,(UIntPtr)(uint)bytes);
+  if(block==IntPtr.Zero)return false;
+  try{
+   if(text!=null){
+    IntPtr pointer=GlobalLock(block);
+    if(pointer==IntPtr.Zero)return false;
+    try{for(int i=0;i<text.Length;i++)Marshal.WriteInt16(pointer,2*i,text[i]);}
+    finally{GlobalUnlock(block);}
+   }
+   if(Set(format,block)==IntPtr.Zero)return false;
+   block=IntPtr.Zero; // SetClipboardData 成功后由系统接管。
+   return true;
+  }finally{
+   if(block!=IntPtr.Zero)GlobalFree(block);
+  }
+ }
+ internal async Task<bool> Write(IntPtr owner,string text,Func<bool> cancelled){
+  const uint UnicodeText=13;
+  uint exclusion=Register("ExcludeClipboardContentFromMonitorProcessing");
+  if(owner==IntPtr.Zero||exclusion==0)return false;
+  // 只重试打开，已写入任何格式后均不再次清空剪贴板。
+  for(int attempt=0;attempt<9;attempt++){
+   if(attempt>0)await Task.Delay(75);
+   if(cancelled())return false;
+   if(!Open(owner))continue;
+   bool copied,closed;
+   try{copied=Empty()&&Put(exclusion,null)&&Put(UnicodeText,text);}
+   finally{closed=Close();}
+   return copied&&closed;
+  }
+  return false;
+ }
+}
+
 internal sealed class DeviceWindow : Window {
  readonly IDeviceManager manager;
  readonly UserControl root;
@@ -35,7 +91,10 @@ internal sealed class DeviceWindow : Window {
  bool busy,closed,existing,supplement;
  internal Func<string,bool> Confirm;
  internal Func<string> PickImport,PickExport;
- internal Action<DataObject> CopyData=data=>Clipboard.SetDataObject(data,true);
+ internal readonly KeyClipboard ClipboardWriter=new KeyClipboard();
+ internal readonly DispatcherTimer ViewTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(30)};
+ Button viewing;
+ bool cancelCopy;
  internal T Find<T>(string name) where T:class{return (T)root.FindName(name);}
 
  internal DeviceWindow(IDeviceManager manager){
@@ -71,6 +130,10 @@ internal sealed class DeviceWindow : Window {
   });
   Hook("CopyDevice",()=>CopyKey(false));
   Hook("CopyAgent",()=>CopyKey(true));
+  HookView("ViewDevice",false);HookView("ViewAgent",true);
+  ViewTimer.Tick+=delegate{HideKey();};
+  Deactivated+=delegate{cancelCopy=true;HideKey();};
+  IsVisibleChanged+=delegate{if(!IsVisible){cancelCopy=true;HideKey();}};
   Hook("Export",delegate{
    string path=PickExport();
    if(path==null)return Cancelled();
@@ -93,7 +156,34 @@ internal sealed class DeviceWindow : Window {
  void ShowPart(string name,bool show){
   Find<FrameworkElement>(name).Visibility=show?Visibility.Visible:Visibility.Collapsed;
  }
- void ClearSecrets(){code.Clear();key.Clear();agent.Clear();}
+ void ClearSecrets(){HideKey();code.Clear();key.Clear();agent.Clear();}
+ void HideKey(){
+  ViewTimer.Stop();
+  Find<TextBlock>("VisibleKey").Text="";
+  ShowPart("KeyPreview",false);
+  if(viewing!=null)viewing.Content="查看 30 秒";
+  viewing=null;
+ }
+ void HookView(string name,bool agentKey){
+  var button=Find<Button>(name);
+  button.LostKeyboardFocus+=delegate{if(viewing==button)HideKey();};
+  button.Click+=delegate{
+   bool hiding=viewing==button;
+   HideKey();
+   if(hiding||busy||closed||!button.IsVisible||!button.IsEnabled||manager.Pending||
+      !manager.Bound||(agentKey&&!manager.HasAgent))return;
+   try{
+    string value=manager.Key(agentKey);
+    viewing=button;button.Content="隐藏";
+    Find<TextBlock>("PreviewLabel").Text=(agentKey?"Agent 密钥":"设备密钥")+"（请手动转录，30 秒后或离开时隐藏）";
+    Find<TextBlock>("VisibleKey").Text=value;
+    ShowPart("KeyPreview",true);
+    ViewTimer.Start();
+    Find<FrameworkElement>("KeyPreview").BringIntoView();
+   }catch(DeviceError failure){HideKey();Feedback(failure.Message,true);}
+   catch{HideKey();Feedback("本机无法显示密钥。",true);}
+  };
+ }
  void ProtectInput(object sender,TextChangedEventArgs e){
   var input=(TextBox)sender;
   if(input.IsReadOnly||closed)return;
@@ -145,7 +235,7 @@ internal sealed class DeviceWindow : Window {
   Find<Button>("Bind").Content=supplement?"保存密钥":"绑定设备";
   ShowPart("Manage",bound&&!pending&&!supplement);
   ShowPart("Recovery",pending);
-  ShowPart("CopyAgent",hasAgent);ShowPart("Supplement",!hasAgent);
+  ShowPart("CopyAgent",hasAgent);ShowPart("ViewAgent",hasAgent);ShowPart("Supplement",!hasAgent);
   Find<Button>("Rotate").IsEnabled=hasAgent;
   Find<TextBlock>("AgentMask").Text=hasAgent?"•••• •••• ••••":"未保存";
   Find<TextBlock>("KeyHint").Text=hasAgent?"设备密钥仅供客户端使用。配置 Agent 时，请只复制 Agent 密钥。":"换钥前请补录 Agent 密钥，或导入同一设备的旧版配对文件。";
@@ -173,13 +263,15 @@ internal sealed class DeviceWindow : Window {
   if(!Regex.IsMatch(value,@"\A[a-f0-9]{64}\z"))throw new DeviceError(label+"应为 64 位小写十六进制字符。");
   return value;
  }
- Task<string> CopyKey(bool agentKey){
-  if(!manager.Bound||(agentKey&&!manager.HasAgent))return Cancelled();
-  var data=new DataObject();
-  data.SetData("ExcludeClipboardContentFromMonitorProcessing",new MemoryStream(new byte[4]));
-  data.SetText(manager.Key(agentKey));
-  CopyData(data);
-  return Task.FromResult((agentKey?"Agent 密钥":"设备密钥")+"已复制。粘贴完成后请清空剪贴板。");
+ async Task<string> CopyKey(bool agentKey){
+  if(!manager.Bound||(agentKey&&!manager.HasAgent))return null;
+  string value=manager.Key(agentKey);
+  cancelCopy=false;
+  try{
+   if(await ClipboardWriter.Write(new WindowInteropHelper(this).Handle,value,()=>cancelCopy))
+    return (agentKey?"Agent 密钥":"设备密钥")+"已复制。粘贴完成后请清空剪贴板。";
+  }catch{}
+  throw new DeviceError("复制未确认，请清空剪贴板后重试，或点“查看 30 秒”手动转录。");
  }
  Task<string> Unbind(bool recovering){
   string warning=recovering?
@@ -193,7 +285,7 @@ internal sealed class DeviceWindow : Window {
   button.Click+=async delegate{
    if(closed||busy||!button.IsVisible||!button.IsEnabled)return;
    if(manager.Pending!=(name=="Retry"||name=="CancelRecovery"))return;
-   busy=true;root.IsEnabled=false;
+   HideKey();busy=true;root.IsEnabled=false;
    string message=Find<TextBlock>("Status").Text;
    bool error=false;
    try{

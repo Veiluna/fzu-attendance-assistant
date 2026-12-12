@@ -35,9 +35,11 @@ export const html = `<!doctype html>
     <button id="importKey">${icon("M3 19V5h7l3 3h8v11H3M12 17v-6m-3 3 3-3 3 3")}导入 .key 文件</button>
     <label for="token">管理员密钥</label>
     <input type="password" autocomplete="off" id="token" spellcheck="false" placeholder="64 位小写十六进制密钥">
+    <label class="row remember"><input type="checkbox" id="remember" autocomplete="off">在这台设备上记住登录 30 天</label>
     <button id="loginButton" class="primary">登录管理后台 ${icon("M4 12h16m-6-6 6 6-6 6")}</button>
     <p id="loginError" class="message" role="alert"></p>
-    <small>刷新、退出或闲置 15 分钟后，页面会清除密钥。</small>
+    <button id="retryLogout" hidden>重试退出登录</button>
+    <small>仅在私人设备上勾选。未勾选时，刷新或闲置 15 分钟后需重新登录。</small>
   </div>
 </section>
 <noscript>请启用 JavaScript 后重新打开管理页。</noscript>
@@ -115,6 +117,7 @@ export const js = String.raw`
   const validAccount = a => typeof a?.id === "string" && typeof a.enabled === "boolean" &&
     typeof a.time === "string" && a.plans && typeof a.plans === "object";
   const idle = 15 * 60 * 1000;
+  let remembered = false;
   let token = "", devices = [], selected, operation, generation = 0, pending, timer, deadline;
   const dialogs = ["action","detail"];
   function clearAction() {
@@ -138,6 +141,8 @@ export const js = String.raw`
     pending?.abort();
     pending = null;
     deadline = 0;
+    remembered = false;
+    $("remember").checked = false;
     token = "";
     devices = [];
     $("panel").hidden = $("logout").hidden = true;
@@ -152,6 +157,12 @@ export const js = String.raw`
   }
   function expired() {
     if (!deadline || Date.now() < deadline) return false;
+    if (remembered && !pending) {
+      clearAction();
+      clearDetail();
+      deadline = 0;
+      return false;
+    }
     exit("已闲置 15 分钟，请重新登录。");
     return true;
   }
@@ -164,14 +175,63 @@ export const js = String.raw`
   for (const name of ["pointerdown","keydown","input","wheel"]) document.addEventListener(name,touch,true);
   document.addEventListener("visibilitychange",expired);
   window.addEventListener("pagehide", () => exit());
-  $("logout").onclick = () => exit();
+  // A persisted login uses only an HttpOnly session cookie. Never persist the administrator key in JS.
+  async function session(path, method, key = "") {
+    const headers = {"X-Admin-Session":"1"};
+    if (key) headers.Authorization = "Bearer " + key;
+    const options = {method,headers,credentials:"same-origin",mode:"same-origin",
+      redirect:"error",cache:"no-store",referrerPolicy:"same-origin"};
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      options.body = "{}";
+    }
+    const controller = new AbortController();
+    options.signal = controller.signal;
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch("/admin/api/" + path, options);
+      if (!res.ok) throw res.status;
+      const result = await res.json();
+      if (method === "POST" && result.ok !== true) throw 0;
+      return result;
+    } finally { clearTimeout(timeout); }
+  }
+  window.addEventListener("pageshow", async () => {
+    if (pending || remembered || token || $("token").value || !$("retryLogout").hidden) return;
+    const attempt = generation;
+    try {
+      const result = await session("session","GET");
+      if (attempt !== generation || pending || result.authenticated !== true) return;
+      remembered = true;
+      touch();
+      await run("loginError", () => request("devices"), render);
+    } catch { /* Manual login remains available if cookie discovery fails. */ }
+  });
+  async function logout() {
+    exit();
+    $("loginButton").disabled = $("retryLogout").disabled = $("importKey").disabled = true;
+    text("loginError","正在退出…");
+    try {
+      await session("logout","POST");
+      $("retryLogout").hidden = true;
+      text("loginError","已退出登录。");
+    } catch {
+      $("retryLogout").hidden = false;
+      text("loginError","未确认会话已撤销。请联网后重试退出，或清除此站点的 Cookie。");
+    } finally {
+      $("loginButton").disabled = $("retryLogout").disabled = $("importKey").disabled = false;
+    }
+  }
+  $("retryLogout").hidden = true;
+  $("logout").onclick = $("retryLogout").onclick = logout;
   $("origin").textContent = location.origin;
   const errors = {400:"输入不符合要求，请检查后重试。",401:"管理员密钥无效，请重新登录。",
     404:"记录不存在，请刷新列表。",409:"设备或授权码状态已变化，请刷新列表后重试。",
     503:"服务暂不可用，请稍后刷新。"};
   async function request(path, data) {
-    const headers = {Authorization:"Bearer " + token};
-    const options = { headers, signal: pending.signal, redirect:"error", cache:"no-store", credentials:"omit", mode:"same-origin" };
+    const headers = remembered ? {"X-Admin-Session":"1"} : {Authorization:"Bearer " + token};
+    const options = { headers, signal:pending.signal, redirect:"error", cache:"no-store",
+      referrerPolicy:"same-origin", credentials:remembered ? "same-origin" : "omit", mode:"same-origin" };
     if (data) {
       headers["Content-Type"] = "application/json";
       options.method = "POST";
@@ -194,7 +254,7 @@ export const js = String.raw`
     return result;
   }
   async function run(message, work, success, uncertain = false, completed = "") {
-    if (pending || expired() || !token) return;
+    if (pending || expired() || (!token && !remembered)) return;
     const controller = pending = new AbortController();
     $(message).className = "message";
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -223,7 +283,13 @@ export const js = String.raw`
       text(message, operation?.keys && unknown
         ? "结果未知，请保留新密钥。在已启用设备上用新密钥验证绑定。核实前请勿再次重置。"
         : completed + fail);
-      if (message === "loginError") token = "";
+      if (message === "loginError") {
+        if (remembered && status !== 401 || !$("retryLogout").hidden) {
+          $("retryLogout").hidden = false;
+          text(message,"登录状态未确认。请刷新重试，或点击下方按钮撤销本次登录。");
+        }
+        token = ""; remembered = false;
+      }
     } finally {
       clearTimeout(timeout);
       if (pending === controller) pending = null;
@@ -276,14 +342,39 @@ export const js = String.raw`
   $("search").oninput = drawDevices;
   $("refresh").onclick = () => refresh();
   $("loginButton").onclick = () => {
-    if (pending || expired()) return;
+    if (!$("retryLogout").hidden) return text("loginError","请先重试退出，或清除此站点的 Cookie 后刷新。");
+    if ($("loginButton").disabled || pending || expired()) return;
     generation++;
     const value = $("token").value.trim();
     $("token").value = "";
     if (!validKey(value)) return text("loginError","请输入 64 位小写十六进制密钥。");
     token = value;
     touch();
-    return run("loginError", () => request("devices"), render);
+    const attempt = generation, persist = $("remember").checked;
+    $("token").disabled = $("remember").disabled = $("importKey").disabled = true;
+    return run("loginError", async () => {
+      // Until the response is confirmed, a Set-Cookie header may already have taken effect.
+      if (persist) {
+        try {
+          await session("session","POST",token);
+          if (attempt !== generation || !pending) throw 0;
+        } catch (error) {
+          if (error !== 401) $("retryLogout").hidden = false;
+          throw error;
+        }
+        token = "";
+        remembered = true;
+        return request("devices");
+      }
+      const result = await request("devices");
+      if (attempt !== generation || !pending) throw 0;
+      // An interrupted discovery may have left a valid cookie from an older visit.
+      try { await session("logout","POST"); }
+      catch (error) { $("retryLogout").hidden = false; throw error; }
+      return result;
+    }, render).finally(() => {
+      $("token").disabled = $("remember").disabled = $("importKey").disabled = false;
+    });
   };
   $("token").onkeydown = event => { if (event.key === "Enter") $("loginButton").onclick(); };
   $("token").oninput = () => {generation++; text("loginError");};
@@ -326,9 +417,13 @@ export const js = String.raw`
     if (!plan) $("plan").append(node("p","设备尚未上传计划。"));
     else {
       $("plan").append(node("p","自动签到总开关"+(plan.enabled ? "已开启" : "已关闭")+" · "+plan.accounts.length+" 个账号 · 北京时间"));
-      for (const account of plan.accounts) {
+      $("plan").append(node("small","序号按当前计划排列。可在助手中悬停账号名称，核对匿名 ID。"));
+      for (const [index,account] of plan.accounts.entries()) {
         const entry = node("div","","account");
-        entry.append(node("code",account.id),node("p",(account.enabled ? "已开启" : "已关闭")+" · 默认时间 "+account.time));
+        const full = node("details","");
+        full.append(node("summary","查看完整匿名账号 ID"),node("code",account.id));
+        entry.append(node("strong","账号 "+(index+1)+" · ID 尾号 "+account.id.slice(-6)),
+          node("p",(account.enabled ? "已开启" : "已关闭")+" · 默认时间 "+account.time),full);
         for (const [day, value] of Object.entries(account.plans).sort()) {
           entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)));
         }
@@ -357,7 +452,7 @@ export const js = String.raw`
   const random = () => hex(crypto.getRandomValues(new Uint8Array(32)));
   const hash = async value => hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));
   function openAction(type,item) {
-    if (pending || expired() || !token) return;
+    if (pending || expired() || (!token && !remembered)) return;
     if (type === "reset" && !globalThis.crypto?.subtle)
       return text("detailMessage","当前环境不支持安全重置，请使用 HTTPS。");
     const [title,hint] = actions[type];
@@ -489,6 +584,10 @@ label{display:block;margin:18px 0 7px;font-size:14px;font-weight:600}
 .access button,.access input{width:100%;min-height:48px}
 .access button{margin-top:23px}
 .access small{margin-top:16px}
+.access .remember{align-self:flex-start;font-size:14px;cursor:pointer;color:#27446b;margin:14px 0 0}
+.access .remember input[type=checkbox]{width:18px;height:18px;min-height:18px;flex:0 0 18px;margin:0;padding:0}
+.account summary{cursor:pointer;color:#1457cf;font-size:13px;margin-top:4px}
+.account code{display:block;user-select:all;margin-top:5px;font-size:13px}
 #importKey{border:1px dashed #8cafe0;color:var(--blue);background:#f6faff}
 #panel{padding:38px 0 64px}
 .title,.heading,.pairing{justify-content:space-between;flex-wrap:wrap}

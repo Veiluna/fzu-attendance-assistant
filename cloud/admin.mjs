@@ -25,6 +25,20 @@ function freshCode() {
   return Array.from(crypto.getRandomValues(new Uint8Array(32)), v => v.toString(16).padStart(2, "0")).join("");
 }
 
+const cookieName = "__Host-admin_session";
+const lifetime = 30 * 24 * 60 * 60;
+const validSession = "SELECT 1 FROM admin_sessions WHERE session_hash=? AND admin_binding=? AND expires_at>unixepoch()";
+function sessionCookie(token = "") {
+  return {"Set-Cookie": cookieName + "=" + token + "; Path=/; Max-Age=" + (token ? lifetime : 0) +
+    "; HttpOnly; Secure; SameSite=Strict"};
+}
+function readSession(request) {
+  const prefix = cookieName + "=";
+  const values = (request.headers.get("Cookie") ?? "").split(";")
+    .map(value => value.trim()).filter(value => value.startsWith(prefix));
+  return values.length === 1 ? values[0].slice(prefix.length) : null;
+}
+
 export async function admin(request, url, env, tools) {
   const {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, storedPlan} = tools;
   const path = url.pathname, get = request.method === "GET", db = env.DB;
@@ -34,12 +48,56 @@ export async function admin(request, url, env, tools) {
     return new Response(data, {headers:{...headers, "Content-Type":type + "; charset=utf-8"}});
   }
   const origin = request.headers.get("Origin");
-  if ((origin !== null && origin !== url.origin) || request.headers.get("Sec-Fetch-Site") === "cross-site")
+  const site = request.headers.get("Sec-Fetch-Site");
+  const bearer = request.headers.has("Authorization");
+  const session = path === "/admin/api/session", logout = path === "/admin/api/logout";
+  const cookie = !bearer || session || logout ? readSession(request) : null;
+  if ((origin !== null && origin !== url.origin) || site === "cross-site")
     fail(403, "forbidden");
-  if (!hexKey(env.ADMIN_SHA256) || await bearerHash(request) !== env.ADMIN_SHA256)
+  if (session || logout || cookie !== null) {
+    if (request.headers.get("X-Admin-Session") !== "1" || (!get && origin !== url.origin) ||
+        (site !== null && site !== "same-origin")) fail(403,"forbidden");
+  }
+  if (bearer && (!hexKey(env.ADMIN_SHA256) || await bearerHash(request) !== env.ADMIN_SHA256))
     fail(401, "unauthorized");
+  const sessionHash = hexKey(cookie) ? await tokenHash(cookie) : null;
+  if (logout) {
+    if (request.method !== "POST") fail(405,"method_not_allowed");
+    fields(await readJson(request));
+    if (sessionHash) await db.prepare("DELETE FROM admin_sessions WHERE session_hash=?").bind(sessionHash).run();
+    return reply({ok:true},200,sessionCookie());
+  }
+  const binding = (session || !bearer) && hexKey(env.ADMIN_SHA256)
+    ? await tokenHash("admin-session:" + env.ADMIN_SHA256) : null;
+  if (session && !get) {
+    if (request.method !== "POST") fail(405,"method_not_allowed");
+    if (!bearer) fail(401,"unauthorized");
+    fields(await readJson(request));
+    const token = freshCode();
+    // 同一浏览器重新登录时原子替换旧会话，保留其他浏览器的有效会话。
+    await db.batch([
+      db.prepare("DELETE FROM admin_sessions WHERE expires_at<=unixepoch() OR admin_binding<>? OR session_hash=?")
+        .bind(binding,sessionHash),
+      db.prepare("INSERT INTO admin_sessions(session_hash,admin_binding,expires_at) VALUES(?,?,unixepoch()+?)")
+        .bind(await tokenHash(token),binding,lifetime)
+    ]);
+    return reply({ok:true},200,sessionCookie(token));
+  }
+  if (session || !bearer) {
+    const valid = sessionHash && binding && await db.prepare(validSession).bind(sessionHash,binding).first();
+    if (session) return reply({authenticated:!!valid});
+    if (!valid) fail(401,"unauthorized");
+  }
 
   const stale = () => fail(409, "refresh_required");
+  // 读取请求体期间可能退出登录。在每条条件写入中再次检查会话。
+  function mutate(sql, returning, ...args) {
+    if (!bearer) {
+      sql += " AND EXISTS (" + validSession + ")";
+      args.push(sessionHash,binding);
+    }
+    return db.prepare(sql + " RETURNING " + returning).bind(...args).first();
+  }
   if (get && path === "/admin/api/devices") {
     // A single snapshot avoids missing a device that registers while the list is loading.
     const {results} = await db.prepare(`SELECT ${columns},NULL AS code_hash,NULL AS expires_at ${joined}
@@ -64,10 +122,10 @@ export async function admin(request, url, env, tools) {
     fields(body,"id");
     check(typeof body.id === "string" && /^[a-z0-9-]{1,48}$/.test(body.id));
     const code = freshCode();
-    const issued = await db.prepare(`INSERT INTO enrollment_codes(code_hash,device_id,expires_at)
+    const issued = await mutate(`INSERT INTO enrollment_codes(code_hash,device_id,expires_at)
       SELECT ?,?,unixepoch()+900 WHERE NOT EXISTS(SELECT 1 FROM devices WHERE id=?)
-      AND NOT EXISTS(SELECT 1 FROM enrollment_codes WHERE device_id=? AND expires_at>unixepoch())
-      RETURNING expires_at`).bind(await tokenHash(code),body.id,body.id,body.id).first();
+      AND NOT EXISTS(SELECT 1 FROM enrollment_codes WHERE device_id=? AND expires_at>unixepoch())`,
+      "expires_at",await tokenHash(code),body.id,body.id,body.id);
     if (!issued) stale();
     return reply({code,expiresAt:new Date(issued.expires_at*1000).toISOString()});
   }
@@ -79,9 +137,9 @@ export async function admin(request, url, env, tools) {
       .bind(cancellation[1]).all();
     for (const item of active.results) {
       if (await tokenHash(item.code_hash) !== body.stamp) continue;
-      const removed = await db.prepare(`UPDATE enrollment_codes SET expires_at=0
-        WHERE device_id=? AND code_hash=? AND expires_at>unixepoch() RETURNING device_id`)
-        .bind(cancellation[1],item.code_hash).first();
+      const removed = await mutate(`UPDATE enrollment_codes SET expires_at=0
+        WHERE device_id=? AND code_hash=? AND expires_at>unixepoch()`,
+        "device_id",cancellation[1],item.code_hash);
       if (removed) return reply({ok:true});
     }
     stale();
@@ -101,7 +159,7 @@ export async function admin(request, url, env, tools) {
     check(body.confirm === id);
     const where = " WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM device_admin WHERE device_id=devices.id AND generation=?)";
     if (action === "delete") {
-      result = await db.prepare("DELETE FROM devices" + where + " RETURNING id").bind(id,revision,generation).first();
+      result = await mutate("DELETE FROM devices" + where,"id",id,revision,generation);
     } else {
       const {deviceHash,agentHash} = body;
       check(hexKey(deviceHash) && hexKey(agentHash) && deviceHash !== agentHash);
@@ -110,18 +168,18 @@ export async function admin(request, url, env, tools) {
         .bind(id,revision,generation).first();
       if (!old) stale();
       check(![old.device_hash,old.agent_hash].some(h=>h===deviceHash || h===agentHash));
-      result = await db.prepare("UPDATE devices SET device_hash=?,agent_hash=?" + where +
-        " AND NOT EXISTS(SELECT 1 FROM enrollment_codes WHERE code_hash IN (?,?)) RETURNING id")
-        .bind(deviceHash,agentHash,id,revision,generation,deviceHash,agentHash).first();
+      result = await mutate("UPDATE devices SET device_hash=?,agent_hash=?" + where +
+        " AND NOT EXISTS(SELECT 1 FROM enrollment_codes WHERE code_hash IN (?,?))",
+        "id",deviceHash,agentHash,id,revision,generation,deviceHash,agentHash);
     }
   } else {
     const note = action === "note";
     if (note) check(typeof body.note === "string" && body.note.length<=60 && !/[\x00-\x1f\x7f]/.test(body.note));
     const column = note ? "note" : "disabled";
     const value = note ? body.note.trim() : Number(action === "disable");
-    result = await db.prepare("UPDATE device_admin SET " + column + `=?,generation=lower(hex(randomblob(16)))
-      WHERE device_id=? AND generation=? AND EXISTS(SELECT 1 FROM devices WHERE id=device_admin.device_id AND revision=?)
-      RETURNING device_id`).bind(value,id,generation,revision).first();
+    result = await mutate("UPDATE device_admin SET " + column + `=?,generation=lower(hex(randomblob(16)))
+      WHERE device_id=? AND generation=? AND EXISTS(SELECT 1 FROM devices WHERE id=device_admin.device_id AND revision=?)`,
+      "device_id",value,id,generation,revision);
   }
   if (!result) stale();
   return reply({ok:true});

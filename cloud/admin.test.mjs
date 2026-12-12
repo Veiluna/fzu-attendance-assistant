@@ -9,6 +9,8 @@ const hash = s => createHash("sha256").update(s).digest("hex");
 const key = "1".repeat(64), client = "2".repeat(64), agent = "3".repeat(64);
 const base = "/admin/api/devices", pc = base + "/pc", codes = "/admin/api/codes";
 const device = "/v1/devices/pc", origin = "https://test.invalid";
+const session = "/admin/api/session", logout = "/admin/api/logout";
+const marker = {"X-Admin-Session":"1"};
 const plan = {enabled: true, accounts: [{id: "a".repeat(32), time: "22:30", enabled: false, plans: {}}]};
 const initial = {revision: 0, dirty: false, plan};
 function setup(t) {
@@ -21,11 +23,21 @@ function setup(t) {
   db.prepare("INSERT INTO devices(id,device_hash,agent_hash) VALUES(?,?,?)").run("pc",hash(client),hash(agent));
   db.exec(schema);
   db.exec(schema);
-  const DB = {prepare(sql) {
+  const DB = {async batch(statements) {
+    db.exec("BEGIN");
+    try {
+      for (const stmt of statements) await stmt.run();
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }, prepare(sql) {
     const stmt = db.prepare(sql);
     let args = [];
     return {
       bind(...values) { args = values; return this; },
+      async run() { return stmt.run(...args); },
       async first() { return stmt.get(...args) ?? null; },
       async all() { return {results:stmt.all(...args)}; }
     };
@@ -33,6 +45,8 @@ function setup(t) {
   const env = {DB, ADMIN_SHA256: hash(key)};
   async function request(path, data, token = key, extra = {}) {
     const headers = {Authorization:"Bearer " + token, Origin:origin, "Content-Type":"application/json", ...extra};
+    if (token === null) delete headers.Authorization;
+    for (const name of Object.keys(headers)) if (headers[name] === null) delete headers[name];
     const res = await worker.fetch(new Request(origin + path, {
       method:data === undefined ? "GET" : "POST", headers, body:JSON.stringify(data)
     }), env);
@@ -47,8 +61,169 @@ function setup(t) {
     return JSON.parse(text);
   }
   const row = async () => (await call(base)).devices[0];
-  return {db,env,request,call,row};
+  async function login(extra = {}) {
+    const res = await request(session,{},key,{...marker,...extra});
+    assert.equal(res.status,200);
+    assert.deepEqual(await res.json(),{ok:true});
+    const header = res.headers.get("Set-Cookie");
+    assert.match(header,/^__Host-admin_session=[0-9a-f]{64};/);
+    for (const flag of ["Path=/","Max-Age=2592000","HttpOnly","Secure","SameSite=Strict"])
+      assert.ok(header.split("; ").includes(flag));
+    assert.doesNotMatch(header,/Domain=/i);
+    return {...marker,Cookie:header.split(";")[0]};
+  }
+  return {db,env,request,call,row,login};
 }
+
+test("后台会话只存摘要，30 天固定期限，设备和 Agent 接口不接受会话",async t=>{
+  const {call,login,db} = setup(t);
+  assert.deepEqual(await call(session,undefined,null,200,{...marker,Origin:null}),{authenticated:false});
+  const auth = await login();
+  const secret = auth.Cookie.split("=")[1];
+  const row = db.prepare("SELECT *, expires_at-unixepoch() AS ttl FROM admin_sessions").get();
+  assert.equal(row.session_hash,hash(secret));
+  assert.ok(row.ttl<=2592000 && row.ttl>=2591995);
+  for (const value of [key,hash(key),secret]) assert.ok(!JSON.stringify(row).includes(value));
+  const get = {...auth,Origin:null,"Sec-Fetch-Site":"same-origin",Cookie:"x=y; "+auth.Cookie+"; z=1"};
+  assert.deepEqual(await call(session,undefined,null,200,get),{authenticated:true});
+  const list = await call(base,undefined,null,200,get);
+  assert.equal(list.devices[0].id,"pc");
+  for (const value of [secret,hash(secret)]) assert.ok(!JSON.stringify(list).includes(value));
+  const edit = {stamp:list.devices[0].stamp,note:"书房"};
+  await call(pc+"/note",edit,null,200,auth);
+  await call(pc+"/note",edit,null,409,auth);
+  assert.equal((await call(pc,undefined,null,200,get)).device.note,"书房");
+  await call(codes,{id:"new"},null,200,auth);
+  const {stamp} = (await call(base,undefined,null,200,get)).codes[0];
+  await call(codes+"/new/revoke",{stamp},null,200,auth);
+  assert.equal(db.prepare("SELECT expires_at FROM admin_sessions").get().expires_at,row.expires_at);
+  await call(device+"/verify",{},null,401,auth);
+  await call(device+"/plan",undefined,null,401,auth);
+  await call(base,undefined,secret,401,auth);
+  await call(base,undefined,null,401,{...auth,Cookie:auth.Cookie.replace(secret,hash(secret))});
+  await call(base,undefined,null,401,{...auth,Cookie:auth.Cookie+"; "+auth.Cookie});
+});
+
+test("会话必须同源并带标记，签发须独立验证管理员，错误的 Bearer 不回退",async t=>{
+  const {call,login,db} = setup(t);
+  const auth = await login();
+  for (const bad of [null,"",client,agent,hash(key)]) await call(session,{},bad,401,auth);
+  for (const bad of ["",client,agent]) await call(base,undefined,bad,401,auth);
+  for (const headers of [{"X-Admin-Session":null},{"X-Admin-Session":"0"},{Origin:"null"},
+    {Origin:"https://other.test.invalid"},{"Sec-Fetch-Site":"same-site"},{"Sec-Fetch-Site":"cross-site"},
+    {"Sec-Fetch-Site":"none"}]) {
+    const extra = {...auth,...headers};
+    await call(base,undefined,null,403,extra);
+    await call(session,undefined,null,403,extra);
+    await call(session,{},key,403,extra);
+    await call(logout,{},null,403,extra);
+    await call(codes,{id:"new"},null,403,extra);
+  }
+  for (const [path,token] of [[session,key],[logout,null]]) {
+    await call(path,{},token,403,{...auth,Origin:null});
+    await call(path,{token:"x"},token,400,auth);
+    await call(path,[],token,400,auth);
+    await call(path,{},token,415,{...auth,"Content-Type":"text/plain"});
+  }
+  await call(codes,{id:"new"},null,403,{...auth,Origin:null});
+  assert.deepEqual(await call(session,undefined,null,200,auth),{authenticated:true});
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM admin_sessions").get().n,1);
+  await call(codes,{id:"new"},key,200,{Origin:null});
+});
+
+test("不同浏览器独立，重新签发或退出后旧 Cookie 无法回放，重复退出仍清 Cookie",async t=>{
+  const {call,request,login} = setup(t);
+  const first = await login(), other = await login(), next = await login(first);
+  assert.notEqual(first.Cookie,next.Cookie);
+  await call(base,undefined,null,401,first);
+  for (const extra of [next,next,marker]) {
+    const res = await request(logout,{},null,extra);
+    assert.equal(res.status,200);
+    assert.deepEqual(await res.json(),{ok:true});
+    assert.match(res.headers.get("Set-Cookie"),/^__Host-admin_session=;.*Max-Age=0/);
+  }
+  await call(base,undefined,null,401,next);
+  assert.deepEqual(await call(session,undefined,null,200,next),{authenticated:false});
+  await call(base,undefined,null,200,other);
+});
+
+test("会话随管理员轮换或到期失效，签发时清理旧记录，数据库故障不伪报退出",async t=>{
+  const {call,db,login,env,request} = setup(t);
+  const old = await login();
+  for (const config of [undefined,hash("changed")]) {
+    env.ADMIN_SHA256 = config;
+    assert.deepEqual(await call(session,undefined,null,200,old),{authenticated:false});
+    await call(base,undefined,null,401,old);
+  }
+  env.ADMIN_SHA256 = hash(key);
+  db.exec("UPDATE admin_sessions SET expires_at=unixepoch()");
+  await call(base,undefined,null,401,old);
+  assert.deepEqual(await call(session,undefined,null,200,old),{authenticated:false});
+  const current = await login();
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM admin_sessions").get().n,1);
+  db.exec("UPDATE admin_sessions SET expires_at=unixepoch()");
+  assert.deepEqual(await call(logout,{},null,200,current),{ok:true});
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM admin_sessions").get().n,0);
+  const valid = await login();
+  db.exec("DROP TABLE admin_sessions");
+  for (const [path,token] of [[session,key],[logout,null]]) {
+    const res = await request(path,{},token,valid);
+    assert.equal(res.status,503);
+    assert.equal(res.headers.get("Set-Cookie"),null);
+    assert.deepEqual(await res.json(),{error:"unavailable"});
+  }
+  await call(base,undefined,key);
+});
+
+test("撤销会话后，在途写请求也无法提交",async t=>{
+  const {call,db,login,env} = setup(t);
+  const auth = await login();
+  const prepare = env.DB.prepare;
+  env.DB.prepare = sql => {
+    if (sql.includes("INSERT INTO enrollment_codes")) db.exec("DELETE FROM admin_sessions");
+    return prepare(sql);
+  };
+  await call(codes,{id:"new"},null,409,auth);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM enrollment_codes").get().n,0);
+});
+
+test("会话可独立增量建表，重新登录写入失败时保留原会话",async t=>{
+  const {call,db,login,request} = setup(t);
+  const schema = readFileSync(new URL("./schema.sql", import.meta.url),"utf8");
+  const start = schema.indexOf("-- Admin sessions");
+  assert.ok(start > schema.indexOf("-- Device administration"));
+  const migration = schema.slice(start);
+  db.exec("DROP TABLE admin_sessions");
+  const before = await call(base);
+  db.exec(migration);
+  const auth = await login();
+  db.exec(migration);
+  db.exec(`CREATE TRIGGER fail_login BEFORE INSERT ON admin_sessions
+    BEGIN SELECT RAISE(ABORT, 'sensitive database error'); END;`);
+  const res = await request(session,{},key,auth);
+  assert.equal(res.status,503);
+  assert.equal(res.headers.get("Set-Cookie"),null);
+  assert.deepEqual(await res.json(),{error:"unavailable"});
+  assert.deepEqual(await call(base,undefined,null,200,auth),before);
+});
+
+test("会话管理设备时保留版本检查，支持禁用、恢复、重置和删除",async t=>{
+  const {call,login} = setup(t);
+  const auth = await login();
+  const current = async () => (await call(pc,undefined,null,200,auth)).device;
+  const first = await current();
+  await call(pc+"/disable",{stamp:first.stamp},null,200,auth);
+  assert.equal((await current()).disabled,true);
+  await call(pc+"/enable",{stamp:first.stamp},null,409,auth);
+  await call(pc+"/enable",{stamp:(await current()).stamp},null,200,auth);
+  const previous = await current();
+  assert.equal(previous.disabled,false);
+  await call(pc+"/reset",{stamp:previous.stamp,confirm:"pc",deviceHash:hash("4".repeat(64)),
+    agentHash:hash("5".repeat(64))},null,200,auth);
+  await call(pc+"/delete",{stamp:previous.stamp,confirm:"pc"},null,409,auth);
+  await call(pc+"/delete",{stamp:(await current()).stamp,confirm:"pc"},null,200,auth);
+  assert.deepEqual(await call(base,undefined,null,200,auth),{devices:[],codes:[]});
+});
 test("后台无公开设备数据，拒绝跨站、设备、Agent、错误或缺失的管理员认证", async t => {
   const {request,call,env} = setup(t);
   for (const path of ["/admin","/admin/","/admin/app.js","/admin/style.css"]) {
