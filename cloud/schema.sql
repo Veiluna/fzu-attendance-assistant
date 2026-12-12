@@ -24,3 +24,25 @@ CREATE TRIGGER IF NOT EXISTS consume_enrollment AFTER INSERT ON devices
 BEGIN
   UPDATE enrollment_codes SET expires_at = 0 WHERE device_id = NEW.id AND expires_at > 0;
 END;
+
+-- Device administration. Preserve existing credentials, receipts and plans.
+CREATE TABLE IF NOT EXISTS device_admin (
+  device_id TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 60),
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+  generation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16))))
+);
+CREATE TRIGGER IF NOT EXISTS new_device_admin AFTER INSERT ON devices
+BEGIN
+  INSERT INTO device_admin(device_id) VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS refresh_device_admin AFTER UPDATE OF device_hash, agent_hash ON devices
+BEGIN
+  UPDATE device_admin SET generation=lower(hex(randomblob(16))) WHERE device_id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS remove_device_admin AFTER DELETE ON devices
+BEGIN
+  DELETE FROM device_admin WHERE device_id=OLD.id;
+  UPDATE enrollment_codes SET expires_at=0 WHERE device_id=OLD.id AND expires_at>0;
+END;
+INSERT OR IGNORE INTO device_admin(device_id) SELECT id FROM devices;

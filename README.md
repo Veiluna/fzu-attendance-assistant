@@ -29,6 +29,8 @@ Windows 桌面端通过智汇福大接口查询和提交晚点名。可以在同
 
 Windows 客户端主动向 Cloudflare Workers 和 D1 同步匿名计划，无需给客户端开放入站端口。功能默认关闭。启用后，未确认新计划时会暂缓自动执行。
 
+服务管理员可在 Worker 地址的 `/admin` 页面签发注册授权码、查看同步进度和匿名计划、编辑备注、禁用或删除设备、重置两枚设备相关密钥。后台使用独立的管理员密钥。详见[管理后台配置](docs/cloud-sync.md#网页管理后台)。
+
 [接入和自部署说明](docs/cloud-sync.md) · [云端 OpenAPI](docs/cloud-openapi.json) · [Worker 源码](cloud/worker.mjs)
 
 ## Agent 计划接口

@@ -1,3 +1,5 @@
+import { admin } from "./admin.mjs";
+
 const MAX_BODY = 128 * 1024;
 const MAX_PLAN = 96 * 1024;
 const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(register|verify|rotate|sync|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
@@ -118,6 +120,9 @@ function bearerHash(request) {
   return tokenHash(match[1]);
 }
 
+// Check on both reads and conditional writes so an in-flight request cannot bypass a suspension.
+const active = " AND EXISTS (SELECT 1 FROM device_admin WHERE device_id=devices.id AND disabled=0)";
+
 async function credentials(request, db, id, action) {
   if (request.method !== "POST") fail(405, "method_not_allowed");
   const digest = await bearerHash(request);
@@ -130,7 +135,7 @@ async function credentials(request, db, id, action) {
     } else fields(body);
     // 即使还没发布首份计划，也能确认响应丢失的注册或换钥是否已提交。
     const row = await db.prepare("SELECT 1 AS ok FROM devices WHERE id = ? AND device_hash = ?" +
-      (withAgent ? " AND agent_hash = ?" : ""))
+      (withAgent ? " AND agent_hash = ?" : "") + active)
       .bind(id, digest, ...(withAgent ? [body.agentHash] : [])).first();
     if (!row) fail(401, "unauthorized");
     return reply({ ok: true });
@@ -158,7 +163,7 @@ async function credentials(request, db, id, action) {
     const oldAgent = await tokenHash(body.agentToken);
     check(deviceHash !== oldAgent && agentHash !== oldAgent);
     const updated = await db.prepare(`UPDATE devices SET device_hash = ?, agent_hash = ?
-      WHERE id = ? AND device_hash = ? AND agent_hash = ?
+      WHERE id = ? AND device_hash = ? AND agent_hash = ? ${active}
         AND NOT EXISTS (SELECT 1 FROM enrollment_codes WHERE code_hash IN (?, ?))
       RETURNING id`)
       .bind(deviceHash, agentHash, id, digest, oldAgent, deviceHash, agentHash).first();
@@ -169,7 +174,7 @@ async function credentials(request, db, id, action) {
 
 // 以设备、角色和令牌摘要同时限定读写，避免令牌轮换后旧请求继续修改。
 function storage(db, id, digest, device) {
-  const where = device ? "id = ? AND device_hash = ?" : "id = ? AND agent_hash = ?";
+  const where = (device ? "id = ? AND device_hash = ?" : "id = ? AND agent_hash = ?") + active;
   return {
     async load() {
       const row = await db.prepare("SELECT revision, applied_revision, last_seen, plan FROM devices WHERE " + where)
@@ -278,9 +283,12 @@ async function agent(request, store, row, accountId, day, today) {
   return conflict(latest.revision);
 }
 
-async function handle(request, db) {
+async function handle(request, env) {
+  const db = env.DB;
   const url = new URL(request.url);
   if (url.protocol !== "https:" || url.search) fail();
+  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/"))
+    return admin(request, url, env, {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, storedPlan});
   if (url.pathname === "/health" && request.method === "GET") {
     await db.prepare("SELECT 1 FROM devices LIMIT 1").first();
     return reply({ ok: true });
@@ -305,7 +313,7 @@ async function handle(request, db) {
 export default {
   async fetch(request, env) {
     try {
-      return await handle(request, env.DB);
+      return await handle(request, env);
     } catch (error) {
       if (error instanceof Response) return error;
       return reply({ error: "unavailable" }, 503);

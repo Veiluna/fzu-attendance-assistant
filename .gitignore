@@ -10,6 +10,9 @@
 *.zip
 settings.json*
 agent-api.json*
+*.key
+.dev.vars*
+.env*
 *.pairing
 *.dpapi
 *.enrollment

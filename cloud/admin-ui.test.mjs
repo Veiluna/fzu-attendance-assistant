@@ -1,0 +1,204 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import { createHash, webcrypto } from "node:crypto";
+import { html, css, js } from "./admin-ui.mjs";
+
+test("页面只引入同源静态资源，不写入持久存储或解析动态 HTML", () => {
+  assert.deepEqual(Array.from(html.matchAll(/(?:src|href)="([^"]*)"/g), m => m[1]), ["/admin/style.css", "/admin/app.js"]);
+  assert.doesNotMatch(html, /<style|\s(?:style|on\w+)=|<script(?![^>]+src=)/i);
+  assert.doesNotMatch(js, /innerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|document\.cookie|console\./);
+  assert.doesNotMatch(css, /url\(|@import/);
+  assert.match(css, /@media/);
+});
+
+const key = "ab".repeat(32);
+const id = "demo-01";
+const device = { id, note: "<img onerror=alert(1)>", revision: 5, appliedRevision: 2, disabled: false, lastSeen: null, stamp: "opaque" };
+const list = {devices:[device], codes:[]};
+
+// 在隔离上下文执行浏览器收到的原脚本，只提供页面使用的 DOM 操作。
+function mount(reply = () => list) {
+  class Element {
+    value = "";
+    textContent = "";
+    children = [];
+    addEventListener(event, handler) { this["on" + event] = handler; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = items; this.textContent = ""; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+    focus() {}
+    setAttribute(name, value) { this[name] = value; }
+  }
+  const ids = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), m => [m[1], new Element()]));
+  const el = name => { assert.ok(ids.has(name), name); return ids.get(name); };
+  const calls = [], timers = new Map(), events = new Element();
+  let now = Date.now();
+  const context = {
+    document: Object.assign(new Element(), { getElementById: el, createElement: () => new Element() }),
+    window: events, location: {origin: "https://demo.invalid"}, crypto: webcrypto,
+    TextEncoder, AbortController, Date: class extends Date { static now() {return now;} },
+    clearTimeout: handle => timers.delete(handle), setTimeout(fn, ms) {timers.set(fn, ms); return fn;},
+    async fetch(path, options) {
+      calls.push({path, options});
+      const result = await reply(path, options);
+      return { ok:true, status:200, json: async () => result };
+    }
+  };
+  vm.runInNewContext(js, context);
+  return {el, calls, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
+    expire() { now += 900001; for (const [fn, ms] of [...timers]) if (ms === 900000) fn(); }};
+}
+
+test("拒绝非法管理密钥，清空输入，只通过请求头验证，闲置后退出", async () => {
+  const page = mount();
+  for (const bad of [key.toUpperCase(), key + "0", key.slice(1), key + " " + key]) await page.login(bad);
+  assert.equal(page.calls.length, 0);
+  await page.login("  " + key + "\n");
+  assert.equal(page.el("token").value, "");
+  assert.equal(page.calls.length, 1);
+  const {path, options} = page.calls[0];
+  assert.equal(path, "/admin/api/devices");
+  assert.equal(options.headers.Authorization, "Bearer " + key);
+  assert.equal(options.redirect, "error");
+  assert.equal(page.el("panel").hidden, false);
+  page.expire();
+  assert.equal(page.el("panel").hidden, true);
+  assert.equal(page.el("devices").children.length, 0);
+});
+
+test("登出后丢弃延迟返回的列表", async () => {
+  let done;
+  const page = mount(() => new Promise(resolve => {done = resolve;}));
+  const request = page.login();
+  page.events.onpagehide();
+  done(list);
+  await request;
+  assert.equal(page.el("panel").hidden, true);
+  assert.equal(page.el("devices").children.length, 0);
+});
+
+test("重置必须确认设备和保存两枚密钥，仅传摘要，断线后可复制原值", async () => {
+  const {el, calls, login} = mount(path => {
+    if (path.endsWith("/reset")) throw new Error("offline");
+    return path.endsWith(id) ? { device, plan: null } : list;
+  });
+  await login();
+  const find = node => node.textContent === "查看详情" ? node : node.children?.map(find).find(Boolean);
+  await find(el("devices")).onclick();
+  el("reset").onclick();
+  const keys = ["deviceKey","agentKey"].map(name => el(name).value);
+  for (const value of keys) assert.match(value, /^[a-f0-9]{64}$/);
+  assert.notEqual(...keys);
+  el("confirmId").value = id;
+  await el("submitAction").onclick();
+  assert.equal(calls.length, 2);
+  el("saved").checked = true;
+  el("confirmId").value = "other";
+  await el("submitAction").onclick();
+  assert.equal(calls.length, 2);
+  el("confirmId").value = id;
+  await el("submitAction").onclick();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].path, "/admin/api/devices/" + id + "/reset");
+  const [deviceHash, agentHash] = keys.map(value => createHash("sha256").update(value).digest("hex"));
+  assert.deepEqual(JSON.parse(calls[2].options.body), {confirm:id, stamp:device.stamp, deviceHash, agentHash});
+  assert.equal(el("action").open, true);
+  assert.deepEqual([el("deviceKey").value, el("agentKey").value], keys);
+  assert.match(el("actionMessage").textContent,/验证绑定/);
+  el("logout").onclick();
+  assert.equal(el("deviceKey").value + el("agentKey").value, "");
+});
+
+test("文件导入只接受 .key 和小写密钥，退出后不回填迟到的读取结果", async () => {
+  const {el, calls, events} = mount();
+  const pick = (name, text) => {
+    el("file").files = [{name, text, size:65}];
+    return el("file").onchange();
+  };
+  await pick("wrong.txt", async () => key);
+  assert.equal(el("token").value, "");
+  await pick("bad.key", async () => key.toUpperCase());
+  assert.equal(el("token").value, "");
+  await pick("valid.key", async () => " " + key + "\r\n");
+  assert.equal(el("token").value, key);
+  let done;
+  const read = pick("delayed.key", () => new Promise(resolve => {done = resolve;}));
+  events.onpagehide();
+  done(key);
+  await read;
+  assert.equal(el("token").value, "");
+  assert.equal(calls.length, 0);
+});
+
+test("授权码仅签发一次，关闭即清除，撤销须核对 ID 并带上最新版本", async () => {
+  const code = "21".repeat(32), expiresAt = "2027-01-01T00:00:00Z";
+  const record = {id,expiresAt,stamp:"opaque-code"};
+  let issued = false;
+  const {calls, el, login} = mount(path => {
+    if (path.endsWith("/codes")) {issued=true; return {code,expiresAt};}
+    if (path.endsWith("/revoke")) return {ok:true};
+    return {devices:[],codes:issued ? [record] : []};
+  });
+  await login();
+  el("issue").onclick();
+  el("confirmId").value = "BAD_ID";
+  await el("submitAction").onclick();
+  assert.equal(calls.length, 1);
+  el("confirmId").value = id;
+  await Promise.all([el("submitAction").onclick(),el("submitAction").onclick()]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(c => c.path.endsWith("/codes")).length, 1);
+  assert.equal(el("code").value, code);
+  el("cancel").onclick();
+  assert.equal(el("code").value, "");
+  el("codes").children[0].children.at(-1).onclick();
+  await el("submitAction").onclick();
+  assert.equal(calls.length, 3);
+  el("confirmId").value = id;
+  await el("submitAction").onclick();
+  assert.equal(calls[3].path, "/admin/api/codes/" + id + "/revoke");
+  assert.deepEqual(JSON.parse(calls[3].options.body), {stamp:record.stamp});
+});
+
+test("设备列表字段不完整时拒绝展示，避免把未知权限当成启用", async () => {
+  const {login,el} = mount(() => ({...list, devices:[{...device,disabled:null}]}));
+  await login();
+  assert.ok(el("loginError").textContent);
+  assert.notEqual(el("panel").hidden, false);
+});
+
+test("重置时管理员认证失效，先保留密钥，关闭即退出", async () => {
+  const {el,login} = mount(path => {
+    if (path.endsWith("/reset")) throw 401;
+    return path.endsWith(id) ? {device,plan:null} : list;
+  });
+  await login();
+  await el("devices").children[0].children.at(-1).onclick();
+  el("reset").onclick();
+  el("confirmId").value=id;
+  el("saved").checked=true;
+  await el("submitAction").onclick();
+  assert.equal(el("deviceKey").value.length,64);
+  el("cancel").onclick();
+  assert.equal(el("panel").hidden,true);
+  assert.equal(el("devices").children.length,0);
+  assert.equal(el("deviceKey").value,"");
+});
+
+test("删除结果不确定时保留提示，阻止原地重复提交", async () => {
+  const {el,calls,login} = mount(path => {
+    if (path.endsWith("/delete")) throw new Error("lost");
+    return path.endsWith(id) ? {device,plan:null} : list;
+  });
+  await login();
+  await el("devices").children[0].children.at(-1).onclick();
+  el("delete").onclick();
+  el("confirmId").value = id;
+  await el("submitAction").onclick();
+  await el("submitAction").onclick();
+  assert.match(el("actionMessage").textContent,/未能确认/);
+  assert.equal(calls.length,3);
+  assert.deepEqual(JSON.parse(calls[2].options.body),{stamp:device.stamp,confirm:id});
+});

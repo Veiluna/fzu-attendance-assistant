@@ -17,6 +17,6 @@ $fzuDataRoot = Join-Path $fzuOutput ('data-' + [guid]::NewGuid().ToString('N').S
 if ($LASTEXITCODE -ne 0) { throw 'C# 离线测试失败。' }
 & (Join-Path $fzuRoot 'runtime\node.exe') (Join-Path $PSScriptRoot 'ApiBridgeTests.cjs')
 if ($LASTEXITCODE -ne 0) { throw 'API bridge 离线测试失败。' }
-& (Join-Path $fzuRoot 'runtime\node.exe') --test (Join-Path $fzuRoot 'cloud\worker.test.mjs')
+& (Join-Path $fzuRoot 'runtime\node.exe') --test (Join-Path $fzuRoot 'cloud\worker.test.mjs') (Join-Path $fzuRoot 'cloud\admin.test.mjs') (Join-Path $fzuRoot 'cloud\admin-ui.test.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Cloudflare Worker 离线测试失败。' }
 Write-Output '全部离线回归通过。'
