@@ -1,6 +1,6 @@
 const MAX_BODY = 128 * 1024;
 const MAX_PLAN = 96 * 1024;
-const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(sync|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
+const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(register|verify|rotate|sync|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
 
 function reply(data, status = 200, headers = {}) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -103,11 +103,68 @@ function normalize(plan, today) {
   return normalized;
 }
 
-async function bearerHash(request) {
+function hexKey(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+async function tokenHash(token) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function bearerHash(request) {
   const match = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get("Authorization") ?? "");
   if (!match) fail(401, "unauthorized");
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(match[1]));
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  return tokenHash(match[1]);
+}
+
+async function credentials(request, db, id, action) {
+  if (request.method !== "POST") fail(405, "method_not_allowed");
+  const digest = await bearerHash(request);
+  const body = await readJson(request);
+  if (action === "verify") {
+    const withAgent = record(body) && Object.hasOwn(body, "agentHash");
+    if (withAgent) {
+      fields(body, "agentHash");
+      check(hexKey(body.agentHash));
+    } else fields(body);
+    // 即使还没发布首份计划，也能确认响应丢失的注册或换钥是否已提交。
+    const row = await db.prepare("SELECT 1 AS ok FROM devices WHERE id = ? AND device_hash = ?" +
+      (withAgent ? " AND agent_hash = ?" : ""))
+      .bind(id, digest, ...(withAgent ? [body.agentHash] : [])).first();
+    if (!row) fail(401, "unauthorized");
+    return reply({ ok: true });
+  }
+
+  if (action === "register") fields(body, "deviceHash", "agentHash");
+  else fields(body, "deviceHash", "agentHash", "agentToken");
+  const { deviceHash, agentHash } = body;
+  check(hexKey(deviceHash) && hexKey(agentHash) && deviceHash !== agentHash);
+  check(deviceHash !== digest && agentHash !== digest);
+
+  if (action === "register") {
+    // 插入和消费由同一条语句完成。若数据库迁移遗漏消费触发器，禁止注册。
+    const inserted = await db.prepare(`INSERT INTO devices (id, device_hash, agent_hash)
+      SELECT device_id, ?, ? FROM enrollment_codes
+      WHERE code_hash = ? AND device_id = ? AND expires_at > unixepoch()
+        AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger'
+                    AND name = 'consume_enrollment' AND tbl_name = 'devices')
+        AND NOT EXISTS (SELECT 1 FROM enrollment_codes WHERE code_hash IN (?, ?))
+      ON CONFLICT(id) DO NOTHING RETURNING id`)
+      .bind(deviceHash, agentHash, digest, id, deviceHash, agentHash).first();
+    if (!inserted) fail(401, "unauthorized");
+  } else {
+    check(hexKey(body.agentToken));
+    const oldAgent = await tokenHash(body.agentToken);
+    check(deviceHash !== oldAgent && agentHash !== oldAgent);
+    const updated = await db.prepare(`UPDATE devices SET device_hash = ?, agent_hash = ?
+      WHERE id = ? AND device_hash = ? AND agent_hash = ?
+        AND NOT EXISTS (SELECT 1 FROM enrollment_codes WHERE code_hash IN (?, ?))
+      RETURNING id`)
+      .bind(deviceHash, agentHash, id, digest, oldAgent, deviceHash, agentHash).first();
+    if (!updated) fail(401, "unauthorized");
+  }
+  return reply({ ok: true });
 }
 
 // 以设备、角色和令牌摘要同时限定读写，避免令牌轮换后旧请求继续修改。
@@ -231,6 +288,8 @@ async function handle(request, db) {
   const route = ROUTE.exec(url.pathname);
   if (!route) fail(404, "not_found");
   const [, id, action, accountId, , day] = route;
+  if (action === "register" || action === "verify" || action === "rotate")
+    return credentials(request, db, id, action);
   const device = action === "sync";
   const store = storage(db, id, await bearerHash(request), device);
   const row = await store.load();

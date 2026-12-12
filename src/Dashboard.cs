@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -30,6 +31,8 @@ internal class Dashboard : Window {
  string cloudUrl="",cloudDevice="school-pc";
  int cloudEditVersion,cloudStatusVersion;
  string editingId;
+ readonly Dictionary<string,ListBoxItem> accountRows=new Dictionary<string,ListBoxItem>();
+ readonly Dictionary<string,string> accountSuffixes=new Dictionary<string,string>();
  DateTime month,logDay,calendarDay;
  string selectedLogDate;
  bool showingPassword;
@@ -51,7 +54,7 @@ internal class Dashboard : Window {
   feedback.GotKeyboardFocus+=delegate{feedbackTip.IsOpen=true;};
   feedback.LostKeyboardFocus+=delegate{feedbackTip.IsOpen=false;};
   Ask=Confirm;month=new DateTime(Store.Now().Year,Store.Now().Month,1);
-  Find<ListBox>("AccountsList").SelectionChanged+=delegate{SelectFromList();};
+  SetupAccountPicker();
   foreach(string name in new[]{"AccountLabel","LoginAccount","Longitude","Latitude","HourPicker","MinutePicker"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
   Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{
    if(loading)return;
@@ -100,6 +103,7 @@ internal class Dashboard : Window {
   RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，登录凭据仅保存在本机。":"已载入本机设置和签到记录。");PopulateLogDates();
  }
  void RefreshScope(TabControl tabs){
+  CloseAccountPicker();
   var page=tabs.SelectedItem as TabItem;
   if(page==null)return;
   bool logs=page==Find<TabItem>("LogsTab");
@@ -146,7 +150,8 @@ internal class Dashboard : Window {
   Hook("UseRemotePlan",delegate{RequestCloud("remote");});
   LoadCloud(false,"","school-pc",false);
  }
- internal void LoadCloud(bool enabled,string url,string id,bool hasToken){
+ internal void LoadCloud(bool enabled,string url,string id,bool hasToken,bool managed=false){
+  Find<CheckBox>("CloudEnabled").IsEnabled=!managed;
   cloudEnabled=enabled;cloudUrl=url??"";cloudDevice=id??"";cloudHasToken=hasToken;
   RestoreCloudEditor();
   CloudStatus(enabled?"已启用，等待确认最新计划。":"未启用云端同步。",false);
@@ -170,12 +175,13 @@ internal class Dashboard : Window {
   bool enabled=Find<CheckBox>("CloudEnabled").IsChecked==true,typed;
   using(var input=Find<PasswordBox>("CloudToken").SecurePassword)typed=input.Length>0;
   cloudDirty=enabled!=cloudEnabled||!SameCloudTarget()||typed;
-  Find<StackPanel>("CloudFields").IsEnabled=enabled;
+  bool managed=!Find<CheckBox>("CloudEnabled").IsEnabled;
+  Find<StackPanel>("CloudFields").IsEnabled=enabled&&!managed;
   Find<Button>("SaveCloudSettings").IsEnabled=cloudDirty;
   Find<Button>("DiscardCloudSettings").IsEnabled=cloudDirty;
   Find<TextBlock>("CloudEditState").Text=cloudDirty?"有未保存的修改":"";
-  Find<TextBlock>("CloudTokenHint").Text=!enabled
-   ?(cloudEnabled?"保存后解绑设备，删除本机服务地址和密钥，保留已应用的计划。":"填写设置并保存后生效。")
+  Find<TextBlock>("CloudTokenHint").Text=managed?"请在「设备与密钥」中管理密钥或解除绑定。":!enabled
+   ?(cloudEnabled?"保存后解绑设备，删除本机服务地址和密钥，保留已应用的计划。":"首次使用请点击上方「设备与密钥」注册或绑定。")
    :cloudHasToken&&SameCloudTarget()?"密钥已保存，留空保留。更换服务地址或设备 ID 后需重新填写。"
    :"请填写当前设备的 64 位小写十六进制密钥。";
   RefreshCloudActions();
@@ -337,14 +343,18 @@ internal class Dashboard : Window {
   }
  }
  void RefreshAccountBadges(DateTime now){
-  foreach(ListBoxItem item in Find<ListBox>("AccountsList").Items){
-   var account=config.Accounts.FirstOrDefault(value=>value.Id==(string)item.Tag);
+  var current=Find<TextBlock>("CurrentAccountSuccess");
+  current.Visibility=Visibility.Collapsed;
+  foreach(var account in config.Accounts){
+   ListBoxItem item;
+   if(!accountRows.TryGetValue(account.Id,out item))continue;
    bool success=false;
-   if(account!=null)try{
+   try{
     string state;
     var history=ReadHistory(account);
     success=history!=null&&history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state)&&state=="success";
    }catch{}
+   if(account.Id==editingId&&success)current.Visibility=Visibility.Visible;
    var row=item.Content as Grid;
    if(row==null)continue;
    foreach(var badge in row.Children.OfType<TextBlock>().Where(block=>Convert.ToString(block.Tag)=="SuccessBadge"))
@@ -373,23 +383,107 @@ internal class Dashboard : Window {
  bool Busy(){if(IsBusy!=null&&IsBusy()){RefreshStatus("正在处理签到，请等待本次操作结束后再修改账号。");return true;}return false;}
  void MarkDirty(){if(loading)return;dirty=true;Find<TextBlock>("EditState").Text="有未保存的修改";}
  Config Snapshot(){return Store.Json.Deserialize<Config>(Store.Json.Serialize(config));}
- void RebuildList(string selected){
-  loading=true;var list=Find<ListBox>("AccountsList");list.Items.Clear();
-  for(int i=0;i<config.Accounts.Count;i++)list.Items.Add(AccountListItem(config.Accounts[i],i));
-  var chosen=config.Accounts.FirstOrDefault(a=>a.Id==selected)??config.Accounts.FirstOrDefault();
-  if(chosen!=null){
-   list.SelectedIndex=config.Accounts.IndexOf(chosen);
-   list.ScrollIntoView(list.SelectedItem);
+ void SetupAccountPicker(){
+  var picker=Find<Button>("AccountPicker");
+  var panel=Find<Border>("AccountDropdown");
+  var list=Find<ListBox>("AccountsList");
+  var search=Find<TextBox>("AccountSearch");
+  Hook("AccountPicker",delegate{
+   if(panel.Visibility==Visibility.Visible){CloseAccountPicker();return;}
+   panel.Visibility=Visibility.Visible;
+   FilterAccounts();
+   search.Focus();
+  });
+  search.TextChanged+=delegate{if(panel.Visibility==Visibility.Visible)FilterAccounts();};
+  // 搜索和键盘导航只改变高亮，点击或按回车才确认切换。
+  list.SelectionChanged+=delegate{
+   if(loading||panel.Visibility==Visibility.Visible)return;
+   var item=list.SelectedItem as ListBoxItem;
+   if(item!=null)SelectAccount((string)item.Tag);
+  };
+  panel.PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+   if(e.Key==Key.Escape){e.Handled=true;CloseAccountPicker();picker.Focus();}
+   else if(e.Key==Key.Enter){
+    e.Handled=true;
+    if(list.SelectedItem!=null)ChooseAccount((ListBoxItem)list.SelectedItem);
+   }else if(e.Key==Key.Down||e.Key==Key.Up){
+    e.Handled=true;
+    if(list.Items.Count==0)return;
+    list.SelectedIndex=Math.Max(0,Math.Min(list.Items.Count-1,list.SelectedIndex+(e.Key==Key.Down?1:-1)));
+    list.ScrollIntoView(list.SelectedItem);
+   }
+  };
+  PreviewMouseDown+=delegate{if(!panel.IsMouseOver&&!picker.IsMouseOver)CloseAccountPicker();};
+  panel.LostKeyboardFocus+=delegate(object sender,KeyboardFocusChangedEventArgs e){
+   if(!panel.IsKeyboardFocusWithin&&e.NewFocus!=picker)CloseAccountPicker();
+  };
+  Deactivated+=delegate{CloseAccountPicker();};
+  IsVisibleChanged+=delegate{if(!IsVisible)CloseAccountPicker();};
+ }
+ void FilterAccounts(){
+  var list=Find<ListBox>("AccountsList");
+  var text=Find<TextBox>("AccountSearch").Text;
+  Find<TextBlock>("AccountSearchHint").Visibility=text.Length==0?Visibility.Visible:Visibility.Collapsed;
+  var query=text.Trim();
+  if(query.Length==0)list.Items.Filter=null;
+  else{
+   var matches=new HashSet<string>(config.Accounts.Where(a=>
+    (a.Label??"").IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0||
+    (a.ApiAccount??"").IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).Select(a=>a.Id));
+   list.Items.Filter=item=>matches.Contains((string)((ListBoxItem)item).Tag);
   }
+  Find<TextBlock>("NoAccountResults").Visibility=list.Items.Count==0?Visibility.Visible:Visibility.Collapsed;
+  RestoreSelection();
+  if(list.SelectedIndex<0&&list.Items.Count>0)list.SelectedIndex=0;
+  if(list.SelectedItem!=null)list.ScrollIntoView(list.SelectedItem);
+ }
+ void CloseAccountPicker(){
+  var panel=Find<Border>("AccountDropdown");
+  if(panel.Visibility!=Visibility.Visible)return;
+  panel.Visibility=Visibility.Collapsed;
+  Find<TextBox>("AccountSearch").Clear();
+  loading=true;
+  Find<ListBox>("AccountsList").Items.Filter=null;
+  RestoreSelection();
+ }
+ void ChooseAccount(ListBoxItem item){
+  CloseAccountPicker();
+  Find<Button>("AccountPicker").Focus();
+  SelectAccount((string)item.Tag);
+ }
+ void RebuildList(string selected){
+  CloseAccountPicker();
+  loading=true;var list=Find<ListBox>("AccountsList");list.Items.Clear();accountRows.Clear();accountSuffixes.Clear();
+  var captions=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  for(int i=0;i<config.Accounts.Count;i++){
+   var account=config.Accounts[i];
+   string name=AccountName(account,i),suffix=MaskedLogin(account);
+   if(!captions.Add(name+" "+suffix))suffix+=" #"+(i+1);
+   accountSuffixes.Add(account.Id,suffix);
+   var item=AccountListItem(account,name,suffix);
+   accountRows.Add(account.Id,item);list.Items.Add(item);
+  }
+  var chosen=config.Accounts.FirstOrDefault(a=>a.Id==selected)??config.Accounts.FirstOrDefault();
+  if(chosen!=null)list.SelectedItem=accountRows[chosen.Id];
   loading=false;LoadEditor(chosen);
  }
- ListBoxItem AccountListItem(Account account,int index){
+ static string AccountName(Account account,int index){
+  if(String.IsNullOrWhiteSpace(account.Label)||String.Equals(account.Label,account.ApiAccount,StringComparison.OrdinalIgnoreCase))return "账号 "+(index+1);
+  if(String.IsNullOrEmpty(account.ApiAccount)||account.Label.IndexOf(account.ApiAccount,StringComparison.OrdinalIgnoreCase)<0)return account.Label;
+  return Regex.Replace(account.Label,Regex.Escape(account.ApiAccount),"••••",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+ }
+ static string MaskedLogin(Account account){
+  string login=account.ApiAccount??"";
+  int length=Math.Min(4,login.Length/2);
+  return login.Length==0?"":"•••• "+login.Substring(login.Length-length);
+ }
+ ListBoxItem AccountListItem(Account account,string name,string suffix){
   var row=new Grid();
   row.ColumnDefinitions.Add(new ColumnDefinition());
   row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+  row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
   row.Children.Add(new TextBlock{
-   Text=String.IsNullOrWhiteSpace(account.Label)?"账号 "+(index+1):account.Label,
-   TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center
+   Text=name,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center
   });
   var badge=new TextBlock{
    Text="✓",Tag="SuccessBadge",Visibility=Visibility.Collapsed,
@@ -398,11 +492,21 @@ internal class Dashboard : Window {
   };
   Grid.SetColumn(badge,1);
   row.Children.Add(badge);
-  return new ListBoxItem{Content=row,Tag=account.Id,ToolTip=account.Label};
+  var tail=new TextBlock{Text=suffix,FontSize=12,Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Center};
+  Grid.SetColumn(tail,2);row.Children.Add(tail);
+  var item=new ListBoxItem{Content=row,Tag=account.Id,ToolTip=name};
+  System.Windows.Automation.AutomationProperties.SetName(item,name+" "+suffix);
+  item.PreviewMouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){e.Handled=true;ChooseAccount((ListBoxItem)sender);};
+  return item;
  }
- void RestoreSelection(){loading=true;var list=Find<ListBox>("AccountsList");list.SelectedIndex=-1;foreach(ListBoxItem item in list.Items)if((string)item.Tag==editingId){list.SelectedItem=item;break;}loading=false;}
- void SelectFromList(){
-  if(loading)return;var item=Find<ListBox>("AccountsList").SelectedItem as ListBoxItem;if(item==null)return;string id=(string)item.Tag;
+ void RestoreSelection(){
+  loading=true;
+  var list=Find<ListBox>("AccountsList");
+  ListBoxItem item;
+  list.SelectedItem=editingId!=null&&accountRows.TryGetValue(editingId,out item)&&list.Items.Contains(item)?item:null;
+  loading=false;
+ }
+ void SelectAccount(string id){
   if(id==editingId&&!newAccount)return;if(Busy()||!AllowLeave()){RestoreSelection();return;}
   try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);}
   catch{RestoreSelection();RefreshStatus("切换账号未保存，仍停留在原账号，请重试。");}
@@ -416,7 +520,13 @@ internal class Dashboard : Window {
   Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
   Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"登录信息";
   Find<TextBlock>("CurrentAccount").ToolTip=account==null?null:"计划 API 账号 ID · "+account.Id;
-  Find<TextBlock>("CurrentAccount").Text=account==null?"尚未选择账号":String.IsNullOrWhiteSpace(account.Label)?"当前账号":account.Label;
+  string name=account==null?"尚未选择账号":AccountName(account,config.Accounts.IndexOf(account));
+  string suffix=account==null?"":accountSuffixes[account.Id];
+  Find<TextBlock>("CurrentAccount").Text=name;
+  Find<TextBlock>("CurrentAccountSuffix").Text=suffix;
+  var picker=Find<Button>("AccountPicker");
+  picker.IsEnabled=config.Accounts.Count>0;
+  System.Windows.Automation.AutomationProperties.SetName(picker,"切换账号，"+name+" "+suffix);
   Find<Button>("RemoveAccount").IsEnabled=account!=null;Find<Button>("CheckNow").IsEnabled=account!=null;Find<Button>("Probe").IsEnabled=account!=null;
   dirty=false;Find<TextBlock>("EditState").Text="";loading=false;RefreshPasswordMask();RefreshCalendar();
  }

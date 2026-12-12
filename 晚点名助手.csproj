@@ -17,9 +17,12 @@
     <Reference Include="Microsoft.CSharp" /><Reference Include="System.Security" />
     <Reference Include="System.Xml" /><Reference Include="System.Xaml" /><Reference Include="PresentationFramework" /><Reference Include="PresentationCore" /><Reference Include="WindowsBase" /><Reference Include="WindowsFormsIntegration" />
     <Compile Include="src\AssemblyInfo.cs" /><Compile Include="src\Assistant.cs" /><Compile Include="src\Operation.cs" />
+    <Compile Include="src\DeviceManager.cs" /><Compile Include="src\DeviceWindow.cs" />
     <Compile Include="src\CloudSync.cs" /><Compile Include="src\AgentApi.cs" /><Compile Include="src\AgentServer.cs" />
     <Compile Include="src\Dashboard.cs" /><Compile Include="src\AccountStore.cs" /><Compile Include="src\ApiBackend.cs" />
     <Compile Include="src\UpdateClient.cs" /><Compile Include="src\Standalone.cs" />
+    <EmbeddedResource Include="src\DeviceWindow.xaml"><LogicalName>FzuAttendance.DeviceWindow.xaml</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="docs\cloud-openapi.json"><LogicalName>FzuAttendance.CloudOpenApi.json</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\Ui.xaml"><LogicalName>FzuAttendance.Ui.xaml</LogicalName></EmbeddedResource>
     <None Include="assets\app.ico" /><None Include="assets\app.png" /><None Include="assets\app.svg" />
   </ItemGroup>

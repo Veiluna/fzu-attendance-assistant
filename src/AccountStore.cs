@@ -298,7 +298,7 @@ internal static class Store {
    string payload=Json.Serialize(fields);
    ParseSettings(payload);
    AtomicWrite(path,payload,true);
-   bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken;
+   bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken||config.Cloud.ProtectedAgent!=binding.ProtectedAgent||config.Cloud.ProtectedEnrollment!=binding.ProtectedEnrollment;
    config.Cloud=binding;
    // Do not restore old device credentials or a pre-enrollment schedule on normal backup recovery.
    if(changedIdentity){

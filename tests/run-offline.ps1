@@ -6,11 +6,11 @@ $fzuFramework = Split-Path -Parent $fzuCompiler
 $fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll','System.Security.dll','Microsoft.CSharp.dll','System.Xaml.dll','System.Xml.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll','WPF\WindowsFormsIntegration.dll') | ForEach-Object { '/r:' + (Join-Path $fzuFramework $_) }
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $fzuRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $fzuRoot $_.Include })
-$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','CloudTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','CloudTests.cs','DeviceManagerTests.cs','DeviceWindowTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $fzuOutput = Join-Path $fzuRoot 'dist\offline'
 New-Item -ItemType Directory -Path $fzuOutput -Force | Out-Null
 $fzuTestExe = Join-Path $fzuOutput 'OfflineTests.exe'
-& $fzuCompiler /nologo /codepage:65001 /langversion:5 /target:exe /warnaserror+ '/main:FzuAttendance.OfflineTests' "/out:$fzuTestExe" "/resource:$(Join-Path $fzuRoot 'src\Ui.xaml'),FzuAttendance.Ui.xaml" @fzuReferences @fzuSources
+& $fzuCompiler /nologo /codepage:65001 /langversion:5 /target:exe /warnaserror+ '/main:FzuAttendance.OfflineTests' "/out:$fzuTestExe" "/resource:$(Join-Path $fzuRoot 'src\Ui.xaml'),FzuAttendance.Ui.xaml" "/resource:$(Join-Path $fzuRoot 'src\DeviceWindow.xaml'),FzuAttendance.DeviceWindow.xaml" "/resource:$(Join-Path $fzuRoot 'docs\cloud-openapi.json'),FzuAttendance.CloudOpenApi.json" @fzuReferences @fzuSources
 if ($LASTEXITCODE -ne 0) { throw '离线测试编译失败。' }
 $fzuDataRoot = Join-Path $fzuOutput ('data-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 & $fzuTestExe $fzuDataRoot

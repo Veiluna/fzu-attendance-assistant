@@ -1,0 +1,157 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="#21354D" Background="#F4F6FA" UseLayoutRounding="True">
+ <UserControl.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Padding" Value="14,8"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Foreground" Value="#2A466B"/><Setter Property="Background" Value="White"/>
+   <Setter Property="BorderBrush" Value="#CFDAEA"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border x:Name="Box" CornerRadius="8" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}">
+       <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#5690D0"/></Trigger>
+       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.75"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#133E94"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="#245CD3"/><Setter Property="BorderBrush" Value="#245CD3"/><Setter Property="Foreground" Value="White"/>
+  </Style>
+  <Style x:Key="Choice" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/>
+   <Style.Triggers>
+    <Trigger Property="Tag" Value="active">
+     <Setter Property="Foreground" Value="#174BA5"/><Setter Property="FontWeight" Value="SemiBold"/>
+     <Setter Property="Background" Value="#E4EEFF"/><Setter Property="BorderBrush" Value="#B5CEF7"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="Label" TargetType="TextBlock">
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,6"/>
+  </Style>
+  <Style x:Key="Hint" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#526882"/><Setter Property="FontSize" Value="12"/>
+   <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="20"/>
+  </Style>
+  <Style x:Key="Panel" TargetType="Border">
+   <Setter Property="CornerRadius" Value="12"/><Setter Property="Background" Value="White"/>
+   <Setter Property="Padding" Value="18,16"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#DFE6EF"/>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Padding" Value="9,7"/><Setter Property="BorderBrush" Value="#CFDAEA"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Background" Value="#F8FAFC"/>
+   <Setter Property="IsUndoEnabled" Value="False"/><Setter Property="Height" Value="38"/>
+  </Style>
+  <Style TargetType="PasswordBox">
+   <Setter Property="Padding" Value="9,7"/><Setter Property="BorderBrush" Value="#CFDAEA"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Background" Value="#F8FAFC"/>
+   <Setter Property="Height" Value="38"/>
+  </Style>
+ </UserControl.Resources>
+ <Grid Margin="20,16">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel Margin="0,0,0,14">
+   <Button x:Name="Import" DockPanel.Dock="Right" Content="导入旧版配对文件…" ToolTip="选择旧版加密的 .pairing 文件"/>
+   <StackPanel Orientation="Horizontal">
+    <TextBlock Text="设备与密钥" VerticalAlignment="Center" FontWeight="Bold" FontSize="22"/>
+    <Border Background="#E2EDFF" Margin="12,0,0,0" Padding="10,4" VerticalAlignment="Center" CornerRadius="6">
+     <TextBlock x:Name="Badge" FontWeight="SemiBold" FontSize="12" Foreground="#2251A2"/>
+    </Border>
+   </StackPanel>
+  </DockPanel>
+  <ScrollViewer Grid.Row="1" x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+   <StackPanel>
+    <Border Style="{StaticResource Panel}">
+     <StackPanel>
+      <StackPanel x:Name="Modes" Orientation="Horizontal" Margin="0,0,0,14">
+       <Button x:Name="New" Content="注册新设备" Style="{StaticResource Choice}"/>
+       <Button x:Name="Existing" Content="绑定已有设备" Margin="6,0,0,0" Style="{StaticResource Choice}"/>
+      </StackPanel>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+       <StackPanel>
+        <TextBlock Text="HTTPS 服务地址" Style="{StaticResource Label}"/>
+        <TextBox x:Name="Url" AutomationProperties.Name="HTTPS 服务地址" ToolTip="仅填写可信服务的 HTTPS 根地址，不含路径或凭据"/>
+       </StackPanel>
+       <StackPanel Grid.Column="2">
+        <TextBlock Text="设备 ID" Style="{StaticResource Label}"/>
+        <TextBox x:Name="Id" AutomationProperties.Name="设备 ID" ToolTip="1 至 48 位小写字母、数字或连字符"/>
+       </StackPanel>
+      </Grid>
+      <StackPanel x:Name="Editor">
+       <TextBlock x:Name="AddressHint" Text="例如 https://sync.example.com 和 school-pc。请先核对服务地址，再填写凭据。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+       <StackPanel x:Name="Registration" Margin="0,16,0,0">
+        <TextBlock Text="一次性授权码" Style="{StaticResource Label}"/>
+        <PasswordBox x:Name="Code" AutomationProperties.Name="一次性授权码"/>
+        <TextBlock Text="向服务管理员获取 64 位授权码。注册成功后可在本机分别复制设备密钥和 Agent 密钥。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+        <Button x:Name="Register" Content="注册并绑定" Style="{StaticResource Primary}" HorizontalAlignment="Right" Margin="0,20,0,0"/>
+       </StackPanel>
+       <StackPanel x:Name="Binding" Margin="0,16,0,0">
+        <TextBlock x:Name="KeyLabel" Text="设备密钥" Style="{StaticResource Label}"/>
+        <PasswordBox x:Name="DeviceKey" AutomationProperties.Name="设备密钥"/>
+        <TextBlock x:Name="AgentLabel" Text="Agent 密钥（可选）" Style="{StaticResource Label}" Margin="0,12,0,6"/>
+        <PasswordBox x:Name="AgentKey" AutomationProperties.Name="Agent 密钥"/>
+        <TextBlock Text="两枚密钥各为 64 位小写十六进制字符。设备密钥仅供客户端使用。" Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+         <Button x:Name="Back" Content="取消" Margin="0,0,10,0"/>
+         <Button x:Name="Bind" Content="绑定设备" Style="{StaticResource Primary}"/>
+        </StackPanel>
+       </StackPanel>
+      </StackPanel>
+     </StackPanel>
+    </Border>
+    <StackPanel x:Name="Manage" Margin="0,12,0,0">
+     <Border Style="{StaticResource Panel}">
+      <StackPanel>
+       <DockPanel>
+        <Button x:Name="CopyDevice" DockPanel.Dock="Right" Content="复制设备密钥" MinWidth="142"/>
+        <TextBlock Text="设备密钥" Width="100" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        <TextBlock x:Name="DeviceMask" Text="•••• •••• ••••" Foreground="#526882" VerticalAlignment="Center"/>
+       </DockPanel>
+       <DockPanel Margin="0,10,0,0">
+        <Button x:Name="CopyAgent" DockPanel.Dock="Right" Content="复制 Agent 密钥" MinWidth="142"/>
+        <Button x:Name="Supplement" DockPanel.Dock="Right" Content="补录 Agent 密钥" MinWidth="142" Style="{StaticResource Primary}"/>
+        <TextBlock Text="Agent 密钥" Width="100" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        <TextBlock x:Name="AgentMask" Text="•••• •••• ••••" Foreground="#526882" VerticalAlignment="Center"/>
+       </DockPanel>
+       <TextBlock x:Name="KeyHint" Style="{StaticResource Hint}" Margin="0,9,0,0"/>
+       <Border Height="1" Background="#E1E7EF" Margin="0,12"/>
+       <DockPanel>
+        <Button x:Name="Export" DockPanel.Dock="Right" Content="导出 Agent 配置…" MinWidth="142"/>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+         <TextBlock Text="Agent 工具配置" FontWeight="SemiBold"/>
+         <TextBlock Text="OpenAPI JSON 不含密钥，导入后需单独设置 Agent 密钥。" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+        </StackPanel>
+       </DockPanel>
+      </StackPanel>
+     </Border>
+     <WrapPanel Margin="0,14,0,0">
+      <Button x:Name="Rotate" Content="重新生成两枚密钥" Margin="0,0,10,0"/>
+      <Button x:Name="Unbind" Content="解除本机绑定" Foreground="#AC3331"/>
+     </WrapPanel>
+    </StackPanel>
+    <Border x:Name="Recovery" Style="{StaticResource Panel}" Margin="0,12,0,0">
+     <StackPanel>
+      <TextBlock Text="上次注册或换钥尚未完成" FontWeight="SemiBold" FontSize="16"/>
+      <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,16" Text="请先重试，确认云端处理结果。恢复前暂时不能复制密钥、导入配对文件或更换设备。"/>
+      <WrapPanel>
+       <Button x:Name="Retry" Content="重试恢复" Style="{StaticResource Primary}" Margin="0,0,10,0"/>
+       <Button x:Name="CancelRecovery" Content="取消恢复" Foreground="#AC3331"/>
+      </WrapPanel>
+     </StackPanel>
+    </Border>
+   </StackPanel>
+  </ScrollViewer>
+  <DockPanel Grid.Row="2" Margin="0,12,0,0">
+   <Button x:Name="Done" DockPanel.Dock="Right" Content="关闭" MinWidth="88" VerticalAlignment="Center"/>
+   <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="#274E7F" FontSize="13" VerticalAlignment="Center" Margin="0,0,14,0"/>
+  </DockPanel>
+ </Grid>
+</UserControl>

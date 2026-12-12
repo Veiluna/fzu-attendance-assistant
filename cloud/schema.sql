@@ -9,3 +9,18 @@ CREATE TABLE IF NOT EXISTS devices (
   CHECK (agent_hash <> device_hash),
   CHECK ((revision = 0 AND plan IS NULL) OR (revision > 0 AND plan IS NOT NULL))
 );
+
+-- 管理员只写入一次性授权码的 SHA-256 摘要。expires_at 使用 Unix 秒，
+-- 已消费的记录置 0 并保留，避免删除设备后旧码复活或换钥时复用授权码。
+CREATE TABLE IF NOT EXISTS enrollment_codes (
+  code_hash TEXT PRIMARY KEY NOT NULL CHECK (length(code_hash) = 64 AND code_hash NOT GLOB '*[^0-9a-f]*'),
+  device_id TEXT NOT NULL CHECK (length(device_id) BETWEEN 1 AND 48 AND device_id NOT GLOB '*[^a-z0-9-]*'),
+  expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at >= 0)
+);
+CREATE INDEX IF NOT EXISTS enrollment_codes_device ON enrollment_codes(device_id);
+
+-- 只有插入设备成功才消费授权码，任一步出错都会回滚整条 INSERT。
+CREATE TRIGGER IF NOT EXISTS consume_enrollment AFTER INSERT ON devices
+BEGIN
+  UPDATE enrollment_codes SET expires_at = 0 WHERE device_id = NEW.id AND expires_at > 0;
+END;

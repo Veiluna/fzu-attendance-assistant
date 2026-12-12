@@ -10,6 +10,9 @@
 *.zip
 settings.json*
 agent-api.json*
+*.pairing
+*.dpapi
+*.enrollment
 history/
 updates/
 .credential.json*

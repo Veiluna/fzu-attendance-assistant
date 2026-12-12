@@ -76,6 +76,144 @@ function api(t) {
   return { call, get, sync, write, db, DB };
 }
 
+const fresh = "/v1/devices/new-pc";
+const code = "c".repeat(64), nextDevice = "d".repeat(64), nextAgent = "e".repeat(64);
+const pair = { deviceHash: hash(nextDevice), agentHash: hash(nextAgent) };
+const post = (token, body) => ({ method: "POST", token, body });
+const ok = { status: 200, result: { ok: true } };
+const denied = { status: 401, result: { error: "unauthorized" } };
+const invalid = { status: 400, result: { error: "invalid_request" } };
+
+function issue(db, token = code, id = "new-pc", seconds = 600) {
+  db.prepare("INSERT INTO enrollment_codes(code_hash,device_id,expires_at) VALUES(?,?,unixepoch()+?)")
+    .run(hash(token), id, seconds);
+}
+
+test("增量建表可以重复执行，已有设备可在初始化前校验，校验不写入或返回设备数据", async t => {
+  const { db, call } = api(t);
+  const before = db.prepare("SELECT * FROM devices").get();
+  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const verify = base + "/verify";
+  assert.deepEqual(await call(verify, post(device, {})), ok);
+  assert.deepEqual(await call(verify, post(device, { agentHash: hash(agent) })), ok);
+  assert.deepEqual(await call(verify, post(device, { agentHash: hash(nextAgent) })), denied);
+  assert.deepEqual(await call(verify, post(agent, {})), denied);
+  assert.deepEqual(await call(fresh + "/verify", post(device, {})), denied);
+  assert.deepEqual(db.prepare("SELECT * FROM devices").get(), before);
+});
+
+test("授权码限定设备和有效期，拒绝已有设备和错误令牌，失败不改变记录", async t => {
+  const { db, call } = api(t);
+  const expired = "1".repeat(64), other = "2".repeat(64);
+  issue(db);
+  issue(db, expired, "new-pc", 0);
+  issue(db, other, "test-pc");
+  const before = db.prepare("SELECT * FROM devices").all();
+  const codes = db.prepare("SELECT * FROM enrollment_codes").all();
+  for (const [id, token] of [[base, code], [base, other], [fresh, expired], [fresh, other],
+    [fresh, hash(code)], [fresh, null], [fresh, device]])
+    assert.deepEqual(await call(id + "/register", post(token, pair)), denied);
+  assert.deepEqual(await call(base + "/register", post(other, {
+    deviceHash: hash(device), agentHash: hash(agent),
+  })), denied);
+  assert.deepEqual(db.prepare("SELECT * FROM devices").all(), before);
+  assert.deepEqual(db.prepare("SELECT * FROM enrollment_codes").all(), codes);
+});
+
+test("并发注册只有一次成功，响应丢失后可核验双钥，删除设备也不能重放旧码", async t => {
+  const { db, call } = api(t);
+  issue(db);
+  issue(db, "1".repeat(64));
+  issue(db, "2".repeat(64), "other-pc");
+  const register = () => call(fresh + "/register", post(code, pair));
+  const outcomes = await Promise.all([register(), register()]);
+  assert.deepEqual(outcomes.sort((a, b) => a.status - b.status), [ok, denied]);
+  assert.deepEqual(await register(), denied);
+  assert.deepEqual(await call(fresh + "/verify", post(nextDevice, { agentHash: pair.agentHash })), ok);
+  assert.deepEqual(await call(fresh + "/verify", post(code, {})), denied);
+  assert.deepEqual({ ...db.prepare("SELECT * FROM devices WHERE id='new-pc'").get() }, {
+    id: "new-pc", device_hash: pair.deviceHash, agent_hash: pair.agentHash,
+    revision: 0, applied_revision: 0, plan: null, last_seen: null,
+  });
+  assert.equal((await call(fresh + "/plan", { token: nextAgent })).status, 404);
+  assert.equal((await call(fresh + "/sync", post(nextDevice, { revision: 0, dirty: false, plan: sample() }))).status, 200);
+  assert.deepEqual((await call(fresh + "/plan", { token: nextAgent })).result.plan, sample());
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM enrollment_codes WHERE expires_at=0").get().n, 2);
+  db.exec("DELETE FROM devices WHERE id='new-pc'");
+  assert.deepEqual(await register(), denied);
+  assert.deepEqual(await call(fresh + "/register", post("1".repeat(64), pair)), denied);
+});
+
+test("授权码失效操作出错时回滚设备创建，隐藏数据库错误，允许重试", async t => {
+  const { db, call } = api(t);
+  issue(db);
+  db.exec("CREATE TRIGGER stop BEFORE UPDATE ON enrollment_codes BEGIN SELECT RAISE(ABORT,'secret'); END");
+  const register = () => call(fresh + "/register", post(code, pair));
+  assert.deepEqual(await register(), { status: 503, result: { error: "unavailable" } });
+  assert.deepEqual(await call(fresh + "/verify", post(nextDevice, {})), denied);
+  db.exec("DROP TRIGGER stop");
+  assert.deepEqual(await register(), ok);
+});
+
+test("部署遗漏消费触发器时不能创建可重放的设备，补全增量迁移后可以重试", async t => {
+  const { db, call } = api(t);
+  issue(db);
+  db.exec("DROP TRIGGER consume_enrollment");
+  const register = () => call(fresh + "/register", post(code, pair));
+  assert.deepEqual(await register(), denied);
+  assert.deepEqual(await call(fresh + "/verify", post(nextDevice, {})), denied);
+  db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  assert.deepEqual(await register(), ok);
+});
+
+test("新接口严格限制方法、协议、媒体类型、字段和密钥格式，拒绝复用密钥和授权码", async t => {
+  const { db, call } = api(t);
+  issue(db);
+  for (const [path, token, body] of [[fresh + "/register", code, pair], [base + "/verify", device, {}],
+    [base + "/rotate", device, { ...pair, agentToken: agent }]]) {
+    assert.equal((await call(path, { token })).status, 405);
+    assert.deepEqual(await call(path, { ...post(token, body), http: true }), invalid);
+    assert.deepEqual(await call(path + "?x=1", post(token, body)), invalid);
+    assert.equal((await call(path, { ...post(token, body), headers: { "Content-Type": "text/plain" } })).status, 415);
+    for (const value of [null, [], { ...body, extra: true }, { ...body, agentHash: null },
+      { ...body, agentHash: [pair.agentHash] }, { ...body, agentHash: pair.agentHash.toUpperCase() },
+      '{"agentHash":"x","agentHash":"' + pair.agentHash + '"}'])
+      assert.deepEqual(await call(path, post(token, value)), invalid);
+  }
+  for (const value of [{}, { ...pair, deviceHash: pair.agentHash }, { ...pair, deviceHash: hash(code) },
+    { ...pair, agentHash: hash(code) }, { ...pair, deviceHash: device.slice(1) }])
+    assert.deepEqual(await call(fresh + "/register", post(code, value)), invalid);
+  for (const value of [{ deviceHash: hash(device) }, { deviceHash: hash(agent) }, { agentHash: hash(agent) },
+    { agentHash: hash(device) }, { agentHash: pair.deviceHash }, { agentToken: [agent] }])
+    assert.deepEqual(await call(base + "/rotate", post(device, { ...pair, agentToken: agent, ...value })), invalid);
+  assert.deepEqual(await call(fresh + "/register", post(code, pair)), ok);
+  assert.deepEqual(await call(fresh + "/rotate", post(nextDevice, {
+    agentToken: nextAgent, deviceHash: hash(code), agentHash: hash("f".repeat(64)),
+  })), denied);
+});
+
+test("双钥同时匹配才能原子轮换，旧凭据立刻失效，保留完整计划、版本、确认与心跳", async t => {
+  const { call, get, sync, write } = api(t);
+  await sync();
+  await sync(1);
+  await write(day, 1, { skip: true });
+  const before = await get();
+  const rotate = (token, agentToken) => call(base + "/rotate", post(token, { ...pair, agentToken }));
+  for (const [d, a] of [[device, code], [code, agent], [agent, device], [device, hash(agent)]])
+    assert.deepEqual(await rotate(d, a), denied);
+  const results = await Promise.all([rotate(device, agent), rotate(device, agent)]);
+  assert.deepEqual(results.sort((a, b) => a.status - b.status), [ok, denied]);
+  assert.deepEqual(await rotate(device, agent), denied);
+  assert.deepEqual(await call(base + "/verify", post(device, {})), denied);
+  assert.deepEqual(await call(base + "/verify", post(nextDevice, { agentHash: pair.agentHash })), ok);
+  assert.deepEqual(await sync(), denied);
+  assert.deepEqual(await get(), denied);
+  assert.deepEqual(await write(day, 2, { time: "22:30" }), denied);
+  assert.deepEqual(await call(base + "/plan", { token: nextAgent }), before);
+  assert.deepEqual(await call(base + "/sync", post(nextDevice, { revision: 1, dirty: false, plan: sample() })),
+    { status: 200, result: { revision: 2, plan: before.result.plan } });
+});
+
 test("公开健康检查验证表存在，内部错误不回显", async t => {
   const { call, db, get } = api(t);
   assert.deepEqual(await call("/health", { token: null }), { status: 200, result: { ok: true } });

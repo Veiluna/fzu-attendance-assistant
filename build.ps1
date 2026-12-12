@@ -8,7 +8,7 @@ $fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.E
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $PSScriptRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $PSScriptRoot $_.Include })
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-& $fzuCompiler /nologo /codepage:65001 /langversion:5 /target:winexe /optimize+ '/main:FzuAttendance.Program' "/out:$(Join-Path $OutputDir '晚点名助手.exe')" "/win32icon:$(Join-Path $PSScriptRoot 'assets\app.ico')" "/resource:$(Join-Path $PSScriptRoot 'src\Ui.xaml'),FzuAttendance.Ui.xaml" @fzuReferences @fzuSources
+& $fzuCompiler /nologo /codepage:65001 /langversion:5 /target:winexe /optimize+ '/main:FzuAttendance.Program' "/out:$(Join-Path $OutputDir '晚点名助手.exe')" "/win32icon:$(Join-Path $PSScriptRoot 'assets\app.ico')" "/resource:$(Join-Path $PSScriptRoot 'src\Ui.xaml'),FzuAttendance.Ui.xaml" "/resource:$(Join-Path $PSScriptRoot 'src\DeviceWindow.xaml'),FzuAttendance.DeviceWindow.xaml" "/resource:$(Join-Path $PSScriptRoot 'docs\cloud-openapi.json'),FzuAttendance.CloudOpenApi.json" @fzuReferences @fzuSources
 if ($LASTEXITCODE -ne 0) { throw '编译失败。' }
 # Explicit payload allowlist: a reused portable directory can contain private data.
 $fzuPayload = @('使用说明.md','docs\cloud-sync.md','docs\cloud-openapi.json','docs\agent-api.md','docs\agent-openapi.json','assets\app.ico','assets\app.png','assets\app.svg','runtime\node.exe','runtime\LICENSE','api\UPSTREAM.txt','api\bridge.js','api\bridge-state.js','api\index.js','api\lib\api.js','api\lib\auth-chain.js','api\lib\encrypt.js','api\lib\geo.js','api\lib\notify.js','api\lib\sso.js','api\lib\store.js','api\lib\util.js')

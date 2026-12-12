@@ -15,6 +15,16 @@ public sealed class CloudBinding {
  public long Revision;
  public long PendingRevision,ConflictRevision;
  public bool Rebind;
+ public string ProtectedAgent="",ProtectedEnrollment="";
+ internal bool Enrolling{get{return !String.IsNullOrEmpty(ProtectedEnrollment);}}
+ internal string Seal(string role,string text){
+  byte[] purpose=Encoding.UTF8.GetBytes("FzuCloud/v2/"+role+"/"+Url+"/"+Device);
+  return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(text),purpose,DataProtectionScope.CurrentUser));
+ }
+ internal string Open(string role,string value){
+  byte[] purpose=Encoding.UTF8.GetBytes("FzuCloud/v2/"+role+"/"+Url+"/"+Device);
+  return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(value),purpose,DataProtectionScope.CurrentUser));
+ }
  internal static string Endpoint(string address){
   Uri uri;
   if(!Uri.TryCreate(address,UriKind.Absolute,out uri)||uri.Port<=0||
@@ -27,6 +37,7 @@ public sealed class CloudBinding {
  byte[] Context(){return Encoding.UTF8.GetBytes("FzuCloud/v1/"+Url+"/"+Device);}
  internal void SetToken(string value){
   Validate(Device,value);
+  ProtectedAgent="";
   ProtectedToken=Convert.ToBase64String(ProtectedData.Protect(Encoding.ASCII.GetBytes(value),Context(),DataProtectionScope.CurrentUser));
  }
  internal string Token(){
@@ -41,12 +52,18 @@ internal sealed class CloudResponse {
  internal readonly string Body;
  internal CloudResponse(int code,string body){Code=code;Body=body;}
  internal static Task<CloudResponse> Post(CloudBinding cloud,string body){
-  return Task.Run(delegate{
-   string token=cloud.Token();
+  return Task.Run(()=>Request(cloud.Url,cloud.Device,"sync",cloud.Token(),body));
+ }
+ internal static Task<CloudResponse> DeviceRequest(string url,string device,string action,string token,string body){
+  return Task.Run(()=>Request(url,device,action,token,body));
+ }
+ static CloudResponse Request(string url,string device,string action,string token,string body){
+   CloudBinding.Validate(device,token);
+   if(CloudBinding.Endpoint(url)!=url)throw new InvalidDataException();
    ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
-   var request=(HttpWebRequest)WebRequest.Create(cloud.Url+"/v1/devices/"+cloud.Device+"/sync");
+   var request=(HttpWebRequest)WebRequest.Create(url+"/v1/devices/"+device+"/"+action);
    request.Method="POST";request.AllowAutoRedirect=false;request.ContentType="application/json";
-   request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/1.4";
+   request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/1.5";
    request.Headers["Authorization"]="Bearer "+token;
    byte[] bytes=Encoding.UTF8.GetBytes(body);
    if(bytes.Length>131072)throw new InvalidDataException();
@@ -65,7 +82,6 @@ internal sealed class CloudResponse {
     }
     return new CloudResponse((int)response.StatusCode,new UTF8Encoding(false,true).GetString(data.ToArray()));
    }
-  });
  }
 }
 internal sealed class CloudSync {
@@ -75,7 +91,14 @@ internal sealed class CloudSync {
  readonly Action<string,bool> status;
  internal Func<CloudBinding,string,Task<CloudResponse>> Send=CloudResponse.Post;
  DateTime next,verified;
- bool running,confirmed;
+ bool running,confirmed,managing;
+ internal bool BeginManagement(){
+  if(running||managing||blocked())return false;
+  managing=true;return true;
+ }
+ internal void EndManagement(){
+  managing=false;confirmed=false;next=DateTime.MinValue;conflict=0;failures=0;
+ }
  long conflict;
  int failures;
  string confirmedDigest;
@@ -86,7 +109,9 @@ internal sealed class CloudSync {
  // A fresh poll is mandatory after launch, a long sleep or crossing a due minute.
  internal bool Ready{
   get{
+   if(managing)return false;
    if(config.Cloud==null)return true;
+   if(config.Cloud.Enrolling)return false;
    var now=Store.Now();
    return confirmed&&!running&&now>=verified&&now<next&&now.Ticks/TimeSpan.TicksPerMinute==verified.Ticks/TimeSpan.TicksPerMinute
     &&confirmedDigest==Digest(config);
@@ -94,6 +119,15 @@ internal sealed class CloudSync {
  }
  internal bool Configure(bool enabled,string url,string id,string token){
   try{
+   if(managing||(config.Cloud!=null&&config.Cloud.Enrolling)){
+    status("请先在设备与密钥中处理未完成的操作。",false);return false;
+   }
+   var bound=config.Cloud;
+   if(bound!=null&&!String.IsNullOrEmpty(bound.ProtectedAgent)){
+    if(enabled&&bound.Url==CloudBinding.Endpoint(url.Trim())&&bound.Device==id.Trim()&&
+       (token.Length==0||bound.Token()==token))return true;
+    status("请在「设备与密钥」中管理或解除当前绑定。",false);return false;
+   }
    CloudBinding nextBinding=null;
    if(enabled){
     string address=CloudBinding.Endpoint(url.Trim());id=id.Trim();
@@ -149,7 +183,7 @@ internal sealed class CloudSync {
   return parsed;
  }
  internal Task Tick(){
-  if(config.Cloud==null||running||conflict!=0)return Task.FromResult(false);
+  if(config.Cloud==null||running||managing||conflict!=0||config.Cloud.Enrolling)return Task.FromResult(false);
   var now=Store.Now();
   if(now<next&&(!confirmed||Ready)&&now>=verified)return Task.FromResult(false);
   return Poll("normal");
@@ -170,7 +204,8 @@ internal sealed class CloudSync {
   Wait("设备记录已重建或版本回退，请核实服务并重新绑定。");
  }
  internal async Task Poll(string choice){
-  if(config.Cloud==null||running)return;
+  if(config.Cloud==null||running||managing)return;
+  if(config.Cloud.Enrolling){status("请在设备与密钥中恢复未完成的操作。",false);return;}
   if(config.Cloud.Rebind){Wait("请核实云端并重新绑定设备，无法继续同步。");return;}
   conflict=config.Cloud.ConflictRevision;
   if(choice=="normal"&&conflict>0){Wait("云端和本机计划存在冲突，请先选择保留哪一方。");return;}

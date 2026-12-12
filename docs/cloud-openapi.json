@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "晚点名助手云端计划",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "仅管理计划。先 GET，再按目标账号和日期以 If-Match 条件写入。多天逐笔使用最新版本。"
   },
   "servers": [

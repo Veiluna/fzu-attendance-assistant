@@ -190,18 +190,25 @@ class MainController {
  readonly AgentServer server;
  readonly Config config;readonly Engine engine;readonly Dashboard ui;readonly NotifyIcon tray;
  readonly CompletedUpdateMaintenance updateMaintenance=new CompletedUpdateMaintenance();
- readonly DispatcherTimer timer,showRequests;readonly UpdateCoordinator updateFlow;bool quit,windowClosed,updating,preparingExit;
+ readonly DispatcherTimer timer,showRequests;readonly UpdateCoordinator updateFlow;bool quit,windowClosed,updating,preparingExit,managingDevice;
  public MainController(bool hidden){
   Store.MaintainLog();config=Store.Read();ui=new Dashboard(config);
   engine=new Engine(config,delegate(string message){ui.RefreshStatus(message);ui.RefreshCalendar();string text="晚点名助手 · "+message;tray.Text=text.Substring(0,Math.Min(63,text.Length));});
-  ui.IsBusy=()=>engine.IsBusy||(updating&&!preparingExit);ui.ReadStartup=Startup.Enabled;ui.WriteStartup=Startup.Set;
+  ui.IsBusy=()=>managingDevice||engine.IsBusy||(updating&&!preparingExit);ui.ReadStartup=Startup.Enabled;ui.WriteStartup=Startup.Set;
   ui.CheckRequested=async account=>{if(!updating)await engine.Check(account,false,true);};
   ui.ProbeRequested=async account=>{if(!updating)await engine.Check(account,true,true);};
   var cloud=new CloudSync(config,()=>quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged,ui.CloudStatus);
   engine.AutoAllowed=()=>cloud.Ready;
   Action loadCloud=delegate{
    var binding=config.Cloud;
-   ui.LoadCloud(binding!=null,binding==null?"":binding.Url,binding==null?"school-pc":binding.Device,binding!=null&&!String.IsNullOrEmpty(binding.ProtectedToken));
+   ui.LoadCloud(binding!=null,binding==null?"":binding.Url,binding==null?"school-pc":binding.Device,binding!=null&&!String.IsNullOrEmpty(binding.ProtectedToken),binding!=null&&(binding.Enrolling||!String.IsNullOrEmpty(binding.ProtectedAgent)));
+   if(binding!=null&&binding.Enrolling)ui.CloudStatus("请在「设备与密钥」中恢复未完成的操作。",false);
+  };
+  ui.Find<System.Windows.Controls.Button>("ManageDevice").Click+=delegate{
+   if(!cloud.BeginManagement()){ui.RefreshStatus("请先保存或放弃修改，等待当前操作完成后再管理设备。");return;}
+   managingDevice=true;
+   try{new DeviceWindow(new DeviceManager(config)){Owner=ui}.ShowDialog();}
+   finally{managingDevice=false;cloud.EndManagement();loadCloud();}
   };
   ui.SaveCloud=(enabled,url,id,key)=>{if(cloud.Configure(enabled,url,id,key))loadCloud();};
   ui.SyncCloud=async choice=>{await cloud.Poll(choice);};
@@ -212,16 +219,16 @@ class MainController {
   ui.UpdateSourceChanged=updateFlow.SourceChanged;
   ui.UpdateRequested=async delegate{await CheckForUpdate(false);};
   var menu=new ContextMenuStrip();menu.Items.Add("打开助手",null,delegate{Show();});
-  var agent=new AgentApi(config,()=>quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged);
+  var agent=new AgentApi(config,()=>managingDevice||quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged);
   var automation=menu.Items.Add("自动签到总开关");
   menu.Opening+=delegate{automation.Text=config.AutomationEnabled?"暂停全部自动签到":"恢复自动签到总开关";};
   automation.Click+=delegate{
    var reply=agent.Handle("PUT","/v1/automation",config.AutomationEnabled?"{\"enabled\":false}":"{\"enabled\":true}");
    if(reply.Status!=200){Show();ui.RefreshStatus("总开关未更改，请确认账号已保存、没有进行中的操作且配置可写。");}
   };
-  menu.Items.Add("检查连接",null,async delegate{Account a=config.Accounts.FirstOrDefault(x=>x.Id==config.SelectedId);if(a!=null&&!updating)await engine.Check(a,true,true);});
+  menu.Items.Add("检查连接",null,async delegate{Account a=config.Accounts.FirstOrDefault(x=>x.Id==config.SelectedId);if(a!=null&&!updating&&!managingDevice)await engine.Check(a,true,true);});
   menu.Items.Add("检查更新",null,async delegate{await CheckForUpdate(false);});
-  menu.Items.Add("退出助手",null,async delegate{updating=true;await engine.Interrupt();Quit();});
+  menu.Items.Add("退出助手",null,async delegate{if(managingDevice)return;updating=true;await engine.Interrupt();Quit();});
   tray=new NotifyIcon{Text="晚点名助手",Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath)??SystemIcons.Application,Visible=true,ContextMenuStrip=menu};tray.DoubleClick+=delegate{Show();};
   if(config.WindowWidth>0&&config.WindowHeight>0){ui.Width=Math.Max(ui.MinWidth,Math.Min(config.WindowWidth,Wpf.SystemParameters.WorkArea.Width));ui.Height=Math.Max(ui.MinHeight,Math.Min(config.WindowHeight,Wpf.SystemParameters.WorkArea.Height));}
   if(config.WindowMaximized)ui.WindowState=Wpf.WindowState.Maximized;
@@ -250,6 +257,7 @@ class MainController {
  Task CheckForUpdate(bool automatic){
   // Both page and tray share the attendance guard. An update already in flight
   // must still accept a manual request queued for a newly saved repository.
+  if(managingDevice)return Task.FromResult(false);
   if(engine.IsBusy){if(!automatic)ui.RefreshStatus("正在处理签到，请等待本次操作结束后再检查更新。");return Task.FromResult(false);}
   return updateFlow.Check(automatic);
  }
