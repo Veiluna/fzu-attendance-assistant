@@ -80,12 +80,14 @@ class Engine {
   return Run(account,false,false,false);
  }
  public Task Check(Account account,bool dry,bool interactive){return account==null?Task.FromResult(false):Run(Snapshot(account),dry,interactive,true);}
- async Task Run(Account account,bool dry,bool interactive,bool manual){
+ public Task SmsLogin(Account account){return Run(Snapshot(account),true,true,true,true);}
+ async Task Run(Account account,bool dry,bool interactive,bool manual,bool smsLogin=false){
   string identity=Identity(account);
   Work work,previous;
   lock(sync){
    if(interruptRequested)return;
    active.TryGetValue(identity,out previous);
+   if(smsLogin&&previous!=null)return;
    DateTime next;
    if(!manual&&(previous!=null||(retry.TryGetValue(identity,out next)&&Clock()<next)))return;
    work=new Work();active[identity]=work;
@@ -95,7 +97,14 @@ class Engine {
     Cancel(previous);
     await previous.Done.Task;
    }
-   await CheckCore(account,dry,interactive,manual,work.Cancel);
+   if(smsLogin){
+    using(Operation.Use(work.Cancel.Token,Clock()))try{
+     var result=await ApiBackend.SmsLogin(account,State);
+     State(String.IsNullOrEmpty(result.Message)?"验证码登录未完成，请稍后重试。":result.Message);
+    }catch(OperationCanceledException){}
+    catch(LocalOperationException error){State(error.Message);}
+    catch{State("验证码登录未完成，请检查网络后重试。");}
+   }else await CheckCore(account,dry,interactive,manual,work.Cancel);
   }finally{
    lock(sync){
     Work current;
@@ -197,6 +206,7 @@ class MainController {
   ui.IsBusy=()=>managingDevice||engine.IsBusy||(updating&&!preparingExit);ui.ReadStartup=Startup.Enabled;ui.WriteStartup=Startup.Set;
   ui.CheckRequested=async account=>{if(!updating)await engine.Check(account,false,true);};
   ui.ProbeRequested=async account=>{if(!updating)await engine.Check(account,true,true);};
+  ui.SmsLoginRequested=async account=>{if(!updating&&!managingDevice)await engine.SmsLogin(account);};
   var cloud=new CloudSync(config,()=>quit||updating||engine.IsBusy||ui.HasEdits,ui.PlanChanged,ui.CloudStatus);
   engine.AutoAllowed=()=>cloud.Ready;
   Action loadCloud=delegate{

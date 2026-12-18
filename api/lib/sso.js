@@ -70,14 +70,14 @@ class SSOLogin {
     });
     const data = resp.json();
     if (data.code === 200) return { ok: true };
-    if (data.code === 412) return { ok: false, msg: '验证码发送过快，请等待约120秒' };
+    if (data.code === 412) return { ok: false, limited: true, msg: '验证码发送过快，请等待约120秒' };
     return { ok: false, msg: data.msg || '验证码发送失败' };
   }
 
   /** 校验短信验证码 */
-  async #verifySms(phone, code, SESSION) {
+  async #verifySms(phone, code, SESSION, primary = false) {
     const { csrfKey, csrfValue } = genCSRFToken();
-    const resp = await request(SMS_CHECK_URL, {
+    const resp = await request(primary ? SMS_CHECK_URL + 'Result' : SMS_CHECK_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -85,10 +85,31 @@ class SSOLogin {
         'Csrf-Key': csrfKey,
         'Csrf-Value': csrfValue,
       },
-      body: JSON.stringify({ phone, token: code, delete: 'false', trustDevice: 'false' }),
+      body: JSON.stringify(primary ? { phone, token: code, delete: false } :
+        { phone, token: code, delete: 'false', trustDevice: 'false' }),
     });
     const data = resp.json();
     if (data.code !== 200) throw new Error(data.msg || '验证码校验失败');
+  }
+
+  // 独立短信登录直接使用当前账号，不能把另一个手机号的会话关联到此账号。
+  async loginBySms(account, smsInput) {
+    if (!account || typeof smsInput !== 'function') throw new Error('sms_input_required');
+    const { execution, SESSION } = await this.#fetchLoginPage();
+    const sent = await this.#sendSms(account, SESSION);
+    if (!sent.ok) return { error: sent.limited ? '短信发送过快，请等待约 120 秒后再试。' :
+      '短信发送失败，请确认统一认证账号已绑定手机，必要时使用绑定手机号作为登录账号。' };
+    const code = await smsInput();
+    if (!code) return { error: '已取消验证码登录。' };
+    try { await this.#verifySms(account, code, SESSION, true); }
+    catch { return { error: '短信验证未通过，请检查验证码和网络后重试。' }; }
+    const response = await request(SSO_LOGIN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `SESSION=${SESSION}` },
+      body: new URLSearchParams({ username: account, password: code, type: 'smsLogin',
+        _eventId: 'submit', execution, geolocation: '', captcha_code: '' }).toString(),
+    });
+    return { tgc: extractKV(response.headers.getSetCookie().join('|'), 'SOURCEID_TGC') };
   }
 
   /**

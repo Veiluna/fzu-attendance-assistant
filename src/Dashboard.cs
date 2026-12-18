@@ -15,7 +15,7 @@ namespace FzuAttendance {
 internal class Dashboard : Window {
  readonly Config config;
  public readonly UserControl Root;
- public Action<Account> CheckRequested,ProbeRequested;
+ public Action<Account> CheckRequested,ProbeRequested,SmsLoginRequested;
  public Action<Account> AccountSaved;
  public Action UpdateRequested,UpdateSourceChanged;
  internal Action<bool,string,string,string> SaveCloud;
@@ -85,6 +85,12 @@ internal class Dashboard : Window {
 
   Hook("AddAccount",AddAccount);Hook("SaveAccount",delegate{SaveAccount();});Hook("DiscardEdits",DiscardEdits);Hook("RemoveAccount",RemoveAccount);
   Hook("CheckNow",delegate{Request(CheckRequested);});Hook("Probe",delegate{Request(ProbeRequested);});
+  Hook("SmsLogin",delegate{
+   if(Busy())return;
+   if(dirty){RefreshStatus("请先保存或放弃当前修改，再使用验证码登录。");return;}
+   Request(SmsLoginRequested);
+  });
+  Find<CheckBox>("SmsOnly").Click+=delegate{RefreshPasswordMask();MarkDirty();};
   Hook("PreviousMonth",delegate{ChangeMonth(-1);});Hook("NextMonth",delegate{ChangeMonth(1);});Hook("TodayMonth",delegate{month=new DateTime(Store.Now().Year,Store.Now().Month,1);RefreshCalendar();});
   Find<TextBox>("UpdateSourceInput").TextChanged+=delegate{RefreshUpdateSourceState();};
   Hook("SaveUpdateSource",delegate{SaveUpdateSource(Find<TextBox>("UpdateSourceInput").Text);});
@@ -259,10 +265,13 @@ internal class Dashboard : Window {
  bool HasSavedPassword {get{return Selected!=null&&!String.IsNullOrEmpty(Selected.ApiSecret);}}
  void RefreshPasswordMask(){
   bool empty=Find<PasswordBox>("LoginPassword").Password.Length==0;
+  var sms=Find<CheckBox>("SmsOnly");
+  sms.IsEnabled=empty;
+  if(!empty)sms.IsChecked=false;
   Find<TextBlock>("SavedPasswordMask").Visibility=!showingPassword&&empty&&HasSavedPassword
    ?Visibility.Visible:Visibility.Collapsed;
   Find<TextBlock>("PasswordHint").Text=!HasSavedPassword
-   ?"输入密码后加密保存在本机。"
+   ?(empty&&(sms.IsChecked==true||!newAccount)?"使用统一认证绑定的手机号登录。会话过期后需重新获取验证码。":"输入密码后加密保存在本机。")
    :empty?"密码已保存；留空保存会保留原密码，不会删除。点击右侧眼睛查看。"
    :"新密码尚未保存；保存后替换，清空后保存仍保留原密码。";
  }
@@ -529,6 +538,9 @@ internal class Dashboard : Window {
  }
  void LoadEditor(Account account){
   HidePassword();loading=true;newAccount=account==null;editingId=account==null?null:account.Id;
+  Find<CheckBox>("SmsOnly").Visibility=newAccount?Visibility.Visible:Visibility.Collapsed;
+  Find<CheckBox>("SmsOnly").IsChecked=false;
+  Find<DockPanel>("SmsActions").Visibility=newAccount?Visibility.Collapsed:Visibility.Visible;
   Find<TextBox>("AccountLabel").Text=account==null?"":account.Label;
   Find<TextBox>("LoginAccount").Text=account==null?"":account.ApiAccount;Find<PasswordBox>("LoginPassword").Clear();
   string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<TextBox>("HourPicker").Text=t.Length==2?t[0]:"21";Find<TextBox>("MinutePicker").Text=t.Length==2?t[1]:"05";
@@ -569,7 +581,8 @@ internal class Dashboard : Window {
   if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请输入 21:00–23:59 内的签到时间。");return false;}
   string lng=Find<TextBox>("Longitude").Text.Trim(),lat=Find<TextBox>("Latitude").Text.Trim();double x,y;
   if(!Double.TryParse(lng,NumberStyles.Float,CultureInfo.InvariantCulture,out x)||!Double.TryParse(lat,NumberStyles.Float,CultureInfo.InvariantCulture,out y)||Double.IsNaN(x)||Double.IsNaN(y)||Double.IsInfinity(x)||Double.IsInfinity(y)||x < -180||x>180||y < -90||y>90){RefreshStatus("请填写有效位置：经度 −180 至 180，纬度 −90 至 90。");return false;}
-  var password=Find<PasswordBox>("LoginPassword");if((newAccount||String.IsNullOrEmpty(original.ApiSecret))&&password.Password.Length==0){RefreshStatus("请填写登录密码。");return false;}
+  var password=Find<PasswordBox>("LoginPassword");
+  if(newAccount&&password.Password.Length==0&&Find<CheckBox>("SmsOnly").IsChecked!=true){RefreshStatus("请填写登录密码，或勾选免填密码使用验证码登录。");return false;}
   try{
    Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
    updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
@@ -577,7 +590,7 @@ internal class Dashboard : Window {
    var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
    bool scheduleChanged=original==null||original.Time!=updated.Time||original.Enabled!=updated.Enabled||original.ApiSecret!=updated.ApiSecret;
    if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;}
-   config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);RefreshStatus("账号设置已保存，密码已加密保存在本机。");
+   config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);RefreshStatus(String.IsNullOrEmpty(updated.ApiSecret)?"账号设置已保存。点击「验证码登录」可获取短信。":"账号设置已保存，密码已加密保存在本机。");
    if(scheduleChanged&&AccountSaved!=null) {
     try{AccountSaved(updated);}catch{RefreshStatus("账号设置已保存，刷新签到计划失败。");}
    }

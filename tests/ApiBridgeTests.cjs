@@ -10,14 +10,15 @@ const root=path.dirname(bridge);
 // shuiyilianmian17/fzu-attendance-assistant @ 770932559fa3dfcff6466cf506a113a28c645ce0
 // 使用 Git blob ID 校验实际发货的 JS，离线构建也可以在没有 .git 的目录中执行。
 const upstreamBlobs = {
- 'bridge.js': '63b1967c232206b945704573b7d4908373660b25',
+ // 桌面 1.5.5 增加手动验证码登录，见 SmsLoginTests.cjs。
+ 'bridge.js': 'd79ac8b1093259555cdb6a7e52e9afd84827d40a',
  'index.js': '94496a9a552c2c4a13d325afee8a569b46268d77',
  'lib/api.js': 'fe1c89fef29171046e9b85c5cb6f3442aa4d1358',
  'lib/auth-chain.js': 'bf02a5eb50f10f52bc5b649c0321eb3b668538fc',
  'lib/encrypt.js': 'ea38786ab01b3943e58605c65cd2b29129d2a73c',
  'lib/geo.js': 'cd2c6a1e5f1652281b9c89d2a7b5669f94bdfe80',
  'lib/notify.js': 'd60177a95822b3a74e8b6ca2dba331b28583bb40',
- 'lib/sso.js': '837cf4fc4951dfac2cc12c7954724964bf26bae0',
+ 'lib/sso.js': '5c5212713d1c57168bacfb9c1f96b5632457d1e7',
  'lib/store.js': '5599b9ce55b6291a72cf6043d66f9ce0cb37981f',
  'lib/util.js': '48cc1c11e3f77e9bb4a3438a8a566ff520ab0a4b'
 };

@@ -16,6 +16,31 @@ global.fzuSmsInput.close = () => {};
 (async () => {
   const first = await lines.next();
   const request = JSON.parse(first.value);
+  if (request.smsLogin === true) {
+    if (request.dry !== true || request.interactive !== true || !request.account) {
+      emit({success:false,message:'请从账号设置手动发起验证码登录。'});
+      return;
+    }
+    try {
+      const {SSOLogin} = require('./lib/sso');
+      const {getAttnToken} = require('./lib/auth-chain');
+      const {Store} = require('./lib/store');
+      const {tgc,error} = await new SSOLogin({log:()=>{}}).loginBySms(request.account,global.fzuSmsInput);
+      if (error) return emit({success:false,message:error});
+      const {token} = await getAttnToken(tgc);
+      if (!tgc || !token) throw new Error();
+      const store = new Store(request.dataDir,request.account);
+      store.save({tgc,token});
+      const saved = new Store(request.dataDir,request.account);
+      if (saved.tgc !== tgc || saved.token !== token) {
+        return emit({success:false,message:'短信验证通过，但未能保存登录状态，请检查本机存储权限。'});
+      }
+      emit({success:true,message:'验证码登录成功，已保存当前账号的登录状态。'});
+    } catch {
+      emit({success:false,message:'验证码登录未完成，请检查账号、手机绑定和网络后重试。'});
+    }
+    return;
+  }
   const {resolveApi,runOnce} = require('./index');
   const {Store} = require('./lib/store');
   const {createClient} = require('./lib/api');
@@ -23,7 +48,15 @@ global.fzuSmsInput.close = () => {};
   const store = new Store(request.dataDir,request.account);
   const cfg = {...request,wait:false,retry:0,jitterSeconds:0,restKey:'',caIsNo:'0'};
   if (!request.interactive) delete global.fzuSmsInput;
-  const api = await resolveApi(cfg,store,request.interactive);
+  if (!request.password && !store.token && !store.tgc) {
+    return emit({success:false,message:'请先在账号设置中点击「验证码登录」。'});
+  }
+  const api = await resolveApi(cfg,store,request.interactive).catch(error=>{
+    if (request.password) throw error;
+    emit({success:false,message:'登录状态无法续期，请检查网络或重新点击「验证码登录」。'});
+    return null;
+  });
+  if (!api) return;
   if (request.dry) {
     const status=await api.init();
     const confirmed=['SUCCESS','PROCESSING'].includes(status.statusData?.status);

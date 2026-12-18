@@ -23,26 +23,37 @@ static class ApiBackend {
  static string SmsCode(){
   using(var form=new Form{Text="统一认证短信验证",Width=360,Height=190,StartPosition=FormStartPosition.CenterScreen,TopMost=true}){
    var label=new Label{Text="请输入统一身份认证发来的短信验证码",Left=18,Top=15,Width=310};
-   var code=new TextBox{Left=18,Top=48,Width=300};
+   var code=new TextBox{Left=18,Top=48,Width=300,UseSystemPasswordChar=true};
+   var cancel=new Button{Text="取消",Left=130,Top=90,DialogResult=DialogResult.Cancel};
    var ok=new Button{Text="确认",Left=220,Top=90,DialogResult=DialogResult.OK};
-   form.Controls.AddRange(new Control[]{label,code,ok});form.AcceptButton=ok;
+   form.Controls.AddRange(new Control[]{label,code,cancel,ok});form.AcceptButton=ok;form.CancelButton=cancel;
    return form.ShowDialog()==DialogResult.OK?code.Text.Trim():"";
   }
  }
  internal static StreamWriter InputWriter(Process process){return new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};}
- public static async Task<ApiResult> Check(Account account,bool dry,bool interactive,Action<string> state){
-  if(String.IsNullOrWhiteSpace(account.ApiAccount)||String.IsNullOrEmpty(account.ApiSecret))throw new LocalOperationException("请先填写该账号的认证账号和密码。");
+ public static Task<ApiResult> SmsLogin(Account account,Action<string> state){
+  return Execute(account,true,true,state,true);
+ }
+ public static Task<ApiResult> Check(Account account,bool dry,bool interactive,Action<string> state){
+  return Execute(account,dry,interactive,state,false);
+ }
+ static async Task<ApiResult> Execute(Account account,bool dry,bool interactive,Action<string> state,bool smsLogin){
+  if(String.IsNullOrWhiteSpace(account.ApiAccount))throw new LocalOperationException("请先填写该账号的认证账号。");
   DateTime operationNow=Operation.Date??Store.Now();
   if(!dry&&!Rules.InWindow(operationNow))return new ApiResult{Message="当前不在签到时段，可检查连接验证登录。"};
-  var position=account.FixedPosition.Split(',');
-  var culture=CultureInfo.InvariantCulture;
-  double lng=Double.Parse(position[0],culture),lat=Double.Parse(position[1],culture);
   object request;Process launched;
   try{
-   request=new{account=account.ApiAccount,password=Password(account),lng=lng,lat=lat,dry=dry,interactive=interactive,dataDir=Store.PrepareSessionDir(account)};
+   if(smsLogin){
+    request=new{account=account.ApiAccount,smsLogin=true,dry=true,interactive=true,dataDir=Store.PrepareSessionDir(account)};
+   }else{
+    var position=account.FixedPosition.Split(',');
+    var culture=CultureInfo.InvariantCulture;
+    double lng=Double.Parse(position[0],culture),lat=Double.Parse(position[1],culture);
+    request=new{account=account.ApiAccount,password=String.IsNullOrEmpty(account.ApiSecret)?"":Password(account),lng=lng,lat=lat,dry=dry,interactive=interactive,dataDir=Store.PrepareSessionDir(account)};
+   }
    string script=Path.Combine(Store.Dir,"api","bridge.js"),node=Path.Combine(Store.Dir,"runtime","node.exe");
    var start=new ProcessStartInfo(File.Exists(node)?node:"node.exe","\""+script+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Store.Dir};
-   state("正在连接接口并检查该账号登录状态…");
+   state(smsLogin?"正在为当前账号请求短信验证码…":"正在连接接口并检查该账号登录状态…");
    Operation.Throw();launched=Launch(start);if(launched==null)throw new InvalidOperationException();
   }catch(LocalOperationException){throw;}
   catch(OperationCanceledException){throw;}
