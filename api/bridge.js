@@ -7,8 +7,8 @@ const lines = input[Symbol.asyncIterator]();
 const emit = data => process.stdout.write(JSON.stringify(data)+'\n');
 console.log = () => {};
 console.error = () => {};
-global.fzuSmsInput = async () => {
-  emit({sms:true});
+global.fzuSmsInput = async notice => {
+  emit(notice?.limited === true ? {sms:true,limited:true,remaining:notice.remaining} : {sms:true});
   const next = await lines.next();
   return next.done ? '' : JSON.parse(next.value).code;
 };
@@ -27,8 +27,9 @@ global.fzuSmsInput.close = () => {};
       const {Store} = require('./lib/store');
       const {tgc,error} = await new SSOLogin({log:()=>{}}).loginBySms(request.account,global.fzuSmsInput);
       if (error) return emit({success:false,message:error});
+      if (!tgc) throw new Error();
       const {token} = await getAttnToken(tgc);
-      if (!tgc || !token) throw new Error();
+      if (!token) throw new Error();
       const store = new Store(request.dataDir,request.account);
       store.save({tgc,token});
       const saved = new Store(request.dataDir,request.account);

@@ -38,6 +38,29 @@ function genCSRFToken() {
   return { csrfKey, csrfValue };
 }
 
+// 只传递已知含义与短错误码。服务端原文可能包含账号、会话或验证码。
+function smsFailure(reply) {
+  const detail = reply?.data;
+  const safeCode = value => /^(?:\d{3}|\d{7})$/.test(String(value)) ? String(value) : '';
+  const code = safeCode(reply?.code);
+  const sub = safeCode(detail?.errorCode);
+  if (code === '412' && sub === '8000068') {
+    let remaining = detail.remaining;
+    try { remaining ??= JSON.parse(detail.errorMessage).remaining; } catch { /* 未提供有效倒计时 */ }
+    const seconds = /^\d{1,5}$/.test(String(remaining)) && Number(remaining) > 0 ? Number(remaining) : null;
+    return { ok: false, limited: true, seconds, msg: seconds
+      ? '短信重发受限，发码时还需等待 ' + seconds + ' 秒。'
+      : '短信重发受限，请稍后再试。' };
+  }
+  const reason = [detail?.errorMessage, reply?.msg, reply?.message].filter(v => typeof v === 'string').join(' ');
+  const hint = /人机|图形验证|滑块|安全验证|captcha/i.test(reason) ? '学校要求额外验证，请在统一认证官网完成。'
+    : /未绑定|没有绑定|未关联|未注册/.test(reason) ? '请确认手机号已绑定统一认证账号。'
+    : /格式|手机号不正确|手机号有误/.test(reason) ? '请检查统一认证绑定的手机号格式。'
+    : '请到统一认证官网核对短信登录提示。';
+  const codes = [code, sub].filter(Boolean).join(' / ');
+  return { ok: false, msg: '短信发送失败' + (codes ? '（' + codes + '）' : '') + '。' + hint };
+}
+
 class SSOLogin {
   constructor({ log = console.log } = {}) {
     this.log = log;
@@ -70,14 +93,13 @@ class SSOLogin {
     });
     const data = resp.json();
     if (data.code === 200) return { ok: true };
-    if (data.code === 412) return { ok: false, limited: true, msg: '验证码发送过快，请等待约120秒' };
-    return { ok: false, msg: data.msg || '验证码发送失败' };
+    return smsFailure(data);
   }
 
   /** 校验短信验证码 */
-  async #verifySms(phone, code, SESSION, primary = false) {
+  async #verifySms(phone, code, SESSION) {
     const { csrfKey, csrfValue } = genCSRFToken();
-    const resp = await request(primary ? SMS_CHECK_URL + 'Result' : SMS_CHECK_URL, {
+    const resp = await request(SMS_CHECK_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -85,8 +107,7 @@ class SSOLogin {
         'Csrf-Key': csrfKey,
         'Csrf-Value': csrfValue,
       },
-      body: JSON.stringify(primary ? { phone, token: code, delete: false } :
-        { phone, token: code, delete: 'false', trustDevice: 'false' }),
+      body: JSON.stringify({ phone, token: code, delete: 'false', trustDevice: 'false' }),
     });
     const data = resp.json();
     if (data.code !== 200) throw new Error(data.msg || '验证码校验失败');
@@ -97,12 +118,19 @@ class SSOLogin {
     if (!account || typeof smsInput !== 'function') throw new Error('sms_input_required');
     const { execution, SESSION } = await this.#fetchLoginPage();
     const sent = await this.#sendSms(account, SESSION);
-    if (!sent.ok) return { error: sent.limited ? '短信发送过快，请等待约 120 秒后再试。' :
-      '短信发送失败，请确认统一认证账号已绑定手机，必要时使用绑定手机号作为登录账号。' };
-    const code = await smsInput();
-    if (!code) return { error: '已取消验证码登录。' };
-    try { await this.#verifySms(account, code, SESSION, true); }
-    catch { return { error: '短信验证未通过，请检查验证码和网络后重试。' }; }
+    if (!sent.ok && !sent.limited) return { error: sent.msg };
+    // 学校的重发倒计时期间仍允许输入已收到的短信。不重复请求发码。
+    const code = await smsInput(sent.limited ? { limited: true, remaining: sent.seconds } : undefined);
+    if (!code) return { error: sent.limited ? sent.msg : '已取消验证码登录。' };
+    // 独立登录的校验与密码登录后的二次验证分开，后者保持原协议。
+    const { csrfKey, csrfValue } = genCSRFToken();
+    const checked = await request('https://sso.fzu.edu.cn/api/protected/sms/checkTokenResult', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `SESSION=${SESSION}`,
+        'Csrf-Key': csrfKey, 'Csrf-Value': csrfValue },
+      body: JSON.stringify({ phone: account, token: code, delete: false }),
+    });
+    if (checked.json().code !== 200) return { error: '短信验证未通过，请检查验证码是否正确或已过期。' };
     const response = await request(SSO_LOGIN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `SESSION=${SESSION}` },

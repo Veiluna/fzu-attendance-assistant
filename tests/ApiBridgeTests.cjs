@@ -11,14 +11,14 @@ const root=path.dirname(bridge);
 // 使用 Git blob ID 校验实际发货的 JS，离线构建也可以在没有 .git 的目录中执行。
 const upstreamBlobs = {
  // 桌面 1.5.5 增加手动验证码登录，见 SmsLoginTests.cjs。
- 'bridge.js': 'd79ac8b1093259555cdb6a7e52e9afd84827d40a',
+ 'bridge.js': '1afc363ce7123c18603ba6f16e653a2dd165be47',
  'index.js': '94496a9a552c2c4a13d325afee8a569b46268d77',
  'lib/api.js': 'fe1c89fef29171046e9b85c5cb6f3442aa4d1358',
  'lib/auth-chain.js': 'bf02a5eb50f10f52bc5b649c0321eb3b668538fc',
  'lib/encrypt.js': 'ea38786ab01b3943e58605c65cd2b29129d2a73c',
  'lib/geo.js': 'cd2c6a1e5f1652281b9c89d2a7b5669f94bdfe80',
  'lib/notify.js': 'd60177a95822b3a74e8b6ca2dba331b28583bb40',
- 'lib/sso.js': '5c5212713d1c57168bacfb9c1f96b5632457d1e7',
+ 'lib/sso.js': '7b87405fd0b69f34953629556a04b35ef740badf',
  'lib/store.js': '5599b9ce55b6291a72cf6043d66f9ce0cb37981f',
  'lib/util.js': '48cc1c11e3f77e9bb4a3438a8a566ff520ab0a4b'
 };

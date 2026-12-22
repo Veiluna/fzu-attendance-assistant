@@ -20,13 +20,13 @@ static class ApiBackend {
   try{return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(account.ApiSecret),null,DataProtectionScope.CurrentUser));}
   catch{throw new LocalOperationException("密码无法在当前 Windows 用户下解密，请在账号设置中重新输入并保存密码。");}
  }
- static string SmsCode(){
+ static string SmsCode(string notice=null){
   using(var form=new Form{Text="统一认证短信验证",Width=360,Height=190,StartPosition=FormStartPosition.CenterScreen,TopMost=true}){
    var label=new Label{Text="请输入统一身份认证发来的短信验证码",Left=18,Top=15,Width=310};
-   var code=new TextBox{Left=18,Top=48,Width=300,UseSystemPasswordChar=true};
-   var cancel=new Button{Text="取消",Left=130,Top=90,DialogResult=DialogResult.Cancel};
+   if(notice!=null){label.Text=notice;label.Top=10;label.Height=36;}
+   var code=new TextBox{Left=18,Top=48,Width=300};
    var ok=new Button{Text="确认",Left=220,Top=90,DialogResult=DialogResult.OK};
-   form.Controls.AddRange(new Control[]{label,code,cancel,ok});form.AcceptButton=ok;form.CancelButton=cancel;
+   form.Controls.AddRange(new Control[]{label,code,ok});form.AcceptButton=ok;
    return form.ShowDialog()==DialogResult.OK?code.Text.Trim():"";
   }
  }
@@ -72,7 +72,13 @@ static class ApiBackend {
      if(response==null)throw new InvalidOperationException("接口响应格式无效。");
      if(response.ContainsKey("sms")){
       // 后台任务即使收到异常短信指令，也只返回空码，绝不弹窗。
-      string code=interactive?SmsCode():"";
+      string notice=null;
+      if(smsLogin&&response.ContainsKey("limited")&&Object.Equals(response["limited"],true)){
+       int seconds=0;
+       bool known=response.ContainsKey("remaining")&&Int32.TryParse(Convert.ToString(response["remaining"]),out seconds)&&seconds>0&&seconds<100000;
+       notice=(known?"还需等待 "+seconds+" 秒才能重发。":"短信重发受限。")+"\n请输入已收到的验证码，未收到可关闭窗口。";
+      }
+      string code=interactive?SmsCode(notice):"";
       await input.WriteLineAsync(Store.Json.Serialize(new{code=code}));
       deadline=Task.Delay(120000);
      }else{
