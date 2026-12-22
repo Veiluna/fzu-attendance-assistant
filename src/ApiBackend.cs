@@ -12,6 +12,7 @@ namespace FzuAttendance {
 class ApiResult {
  public bool Success;
  public string Message;
+ public string Diagnostic;
 }
 static class ApiBackend {
  internal static Func<ProcessStartInfo,Process> Launch=Process.Start;
@@ -53,6 +54,7 @@ static class ApiBackend {
    }
    string script=Path.Combine(Store.Dir,"api","bridge.js"),node=Path.Combine(Store.Dir,"runtime","node.exe");
    var start=new ProcessStartInfo(File.Exists(node)?node:"node.exe","\""+script+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Store.Dir};
+   try{start.EnvironmentVariables["FZU_LOG_V1"]="1";}catch{ /* 诊断不可阻止启动 */ }
    state(smsLogin?"正在为当前账号请求短信验证码…":"正在连接接口并检查该账号登录状态…");
    Operation.Throw();launched=Launch(start);if(launched==null)throw new InvalidOperationException();
   }catch(LocalOperationException){throw;}
@@ -85,7 +87,8 @@ static class ApiBackend {
       final=new ApiResult{Success=response.ContainsKey("success")&&Convert.ToBoolean(response["success"]),Message=response.ContainsKey("message")?Convert.ToString(response["message"]):""};
      }
     }
-    await errors;
+    var stderr=await errors;
+    final.Diagnostic=RunLog.ReadDiagnostic(stderr);
     return final;
    }finally{try{if(!process.HasExited)process.Kill();}catch{}}
   }

@@ -570,13 +570,25 @@ internal static class Store {
   return completed;
  }
  public static bool MaintainLog() { Enter(); try { return MaintainCore(Now()); } catch(Exception error) { Diagnostic("日志维护失败",error); return false; } finally { Gate.ReleaseMutex(); } }
- public static void Log(string message) {
-  Enter(); try { var now=Now(); MaintainCore(now); File.AppendAllText(FilePath("运行日志.txt"),now.ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+(message??"")+Environment.NewLine,Encoding.UTF8); }
-  catch(Exception error) { Diagnostic("运行日志写入失败",error); } finally { Gate.ReleaseMutex(); }
+ static void AppendLog(DateTime now,string message) {
+  string line=(message??"").Replace('\r',' ').Replace('\n',' ').Replace('\u2028',' ').Replace('\u2029',' ');
+  File.AppendAllText(FilePath("运行日志.txt"),now.ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+line+Environment.NewLine,Encoding.UTF8);
+ }
+ public static void Log(string message) { WriteLog("[WARN] [系统] "+message,false); }
+ internal static void WriteLog(string message,bool passive) {
+  bool held=false;
+  try {
+   // 新增的取消、空响应记录不等待互斥锁，也不额外触发历史维护和清理。
+   if(passive) { try { held=Gate.WaitOne(0); } catch(AbandonedMutexException) { held=true; } if(!held)return; }
+   else { Enter(); held=true; }
+   var now=Now(); if(!passive)MaintainCore(now);
+   AppendLog(now,message);
+  } catch(Exception error) { if(held)Diagnostic("运行日志写入失败",error); }
+  finally { if(held)Gate.ReleaseMutex(); }
  }
  static void Diagnostic(string category,Exception error) {
   // Never include exception messages, file contents, account identifiers, or secrets.
-  try { File.AppendAllText(FilePath("运行日志.txt"),Now().ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+category+(error==null?"":"（"+error.GetType().Name+"）")+Environment.NewLine,Encoding.UTF8); } catch {}
+  try { AppendLog(Now(),"[WARN] [存储] "+category+(error==null?"":"（"+error.GetType().Name+"）")); } catch {}
  }
  public static string SafeError(Exception error) { if(error is CryptographicException) return "密码无法解密，请在账号设置中重新保存密码。"; return error is TimeoutException?"接口响应超时，请在运行日志中查看连接状态。":"操作未完成（"+(error==null?"Unknown":error.GetType().Name)+"），请查看运行日志。"; }
 }

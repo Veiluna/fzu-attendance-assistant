@@ -46,7 +46,6 @@ class Engine {
   try{await Task.WhenAll(running.Select(work=>work.Done.Task));}finally{lock(sync)interruptRequested=false;}
  }
  public void ResetRetry(){lock(sync)retry.Clear();}
- void State(string text){try{Store.Log(text);}catch{}if(update!=null)update(text);}
  static string Identity(Account account){return (account.ApiAccount??"").Trim().ToLowerInvariant();}
  static Account Snapshot(Account a){return new Account{Id=a.Id,Label=a.Label,ApiAccount=a.ApiAccount,ApiSecret=a.ApiSecret,Time=a.Time,FixedPosition=a.FixedPosition,Enabled=a.Enabled,Plans=a.Plans};}
  bool Completed(Account account,DateTime now){
@@ -56,10 +55,10 @@ class Engine {
    return ReadHistory(account).TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out status)&&status=="success";
   }catch{return false;}
  }
- void RecordResult(Account account,DateTime date,bool success){
+ void RecordResult(Account account,DateTime date,bool success,RunLog log){
   if(success)lock(sync)successDates[account.Id]=date.Date;
   try{WriteRecord(account,date,success?"success":"failed");}
-  catch{State("该账号的签到结果未能写入本地日历。");}
+  catch{log.State("该账号的签到结果未能写入本地日历。","HISTORY_ERROR");}
  }
  public async Task Tick(){
   if(!AutoAllowed())return;
@@ -98,12 +97,13 @@ class Engine {
     await previous.Done.Task;
    }
    if(smsLogin){
+    var log=new RunLog(config,account,"验证码登录",update);
     using(Operation.Use(work.Cancel.Token,Clock()))try{
-     var result=await ApiBackend.SmsLogin(account,State);
-     State(String.IsNullOrEmpty(result.Message)?"验证码登录未完成，请稍后重试。":result.Message);
-    }catch(OperationCanceledException){}
-    catch(LocalOperationException error){State(error.Message);}
-    catch{State("验证码登录未完成，请检查网络后重试。");}
+     var result=await ApiBackend.SmsLogin(account,log.Start);
+     log.Finish(result,String.IsNullOrEmpty(result.Message)?"验证码登录未完成，请稍后重试。":result.Message);
+    }catch(OperationCanceledException){log.Note("CANCELLED");}
+    catch(LocalOperationException error){log.Local(error);}
+    catch(Exception error){log.State("验证码登录未完成，请检查网络后重试。",error is TimeoutException?"TIMEOUT":"SMS_ERROR");}
    }else await CheckCore(account,dry,interactive,manual,work.Cancel);
   }finally{
    lock(sync){
@@ -117,18 +117,19 @@ class Engine {
  async Task CheckCore(Account account,bool dry,bool interactive,bool manual,CancellationTokenSource cancellation){
   DateTime started=Clock();
   if(!manual&&(!AutoAllowed()||!config.AutomationEnabled||!Rules.Due(account,started)||Completed(account,started)))return;
+  var log=new RunLog(config,account,dry?"检查连接":manual?"手动签到":"自动签到",update);
   using(Operation.Use(cancellation.Token,started))try{
    Operation.Throw();
-   if(!dry&&!Rules.InWindow(started)){State("当前不在签到时段，可检查连接验证登录。");return;}
-   var result=await ApiCheck(account,dry,interactive,State);
-   if(!dry)RecordResult(account,result.Success?Clock():started,result.Success);
-   if(!String.IsNullOrEmpty(result.Message))State(result.Message);
+   if(!dry&&!Rules.InWindow(started)){log.State("当前不在签到时段，可检查连接验证登录。","LOCAL_WINDOW");return;}
+   var result=await ApiCheck(account,dry,interactive,log.Start);
+   if(!dry)RecordResult(account,result.Success?Clock():started,result.Success,log);
+   log.Finish(result,result.Message);
   }catch(LocalOperationException error){
-   if(!dry)RecordResult(account,started,false);
-   State(error.Message);
-  }catch(OperationCanceledException){}
+   if(!dry)RecordResult(account,started,false,log);
+   log.Local(error);
+  }catch(OperationCanceledException){log.Note("CANCELLED");}
   catch(Exception error){
-   State(error is TimeoutException?"接口响应超时，请稍后重试。":dry?"检查连接未完成，请检查该账号的设置和网络。":"接口连接失败，请稍后重试或检查账号设置。");
+   log.State(error is TimeoutException?"接口响应超时，请稍后重试。":dry?"检查连接未完成，请检查该账号的设置和网络。":"接口连接失败，请稍后重试或检查账号设置。",error is TimeoutException?"TIMEOUT":"PIPE_ERROR");
   }finally{lock(sync)retry[Identity(account)]=Clock().AddMinutes(5);}
  }
 }

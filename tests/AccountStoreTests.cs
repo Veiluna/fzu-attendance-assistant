@@ -216,6 +216,9 @@ internal static class AccountStoreTests {
    Require(Store.MaintainLog(),"首次维护执行"); string text=File.ReadAllText(log); Require(!text.Contains("expired") && text.Contains("first") && text.Contains("last") && !text.Contains("future") && !text.Contains("undated"),"保留当前日及前六个自然日日志");
    Require(!Store.MaintainLog(),"当天维护幂等"); Store.Clock=delegate { return new DateTime(2028,3,1,0,0,1); }; Store.MaintainLog(); Require(!File.ReadAllText(log).Contains("first"),"跨午夜滚动日志窗口");
    var error=Store.SafeError(new IOException("private-account secret")); Require(!error.Contains("private-account") && !error.Contains("secret"),"异常提示不泄露原始消息");
+   int rows=File.ReadAllLines(log).Length;
+   Store.Log("测试\r\n伪造第二行\u2028第三行");
+   Require(File.ReadAllLines(log).Length==rows+1&&!File.ReadAllText(log).Contains("\u2028"),"每个系统事件严格占一行");
    Reset(root,"delete"); config=new Config(); account=new Account { ApiAccount="delete-account",ApiSecret="secret-cipher",Enabled=true }; config.Accounts.Add(account); config.SelectedId=account.Id; Store.Save(config); Store.Save(config);
    string session=Store.SessionDir(account); Directory.CreateDirectory(session); File.WriteAllText(Path.Combine(session,".credential.json"),"private-session"); Store.Record(account,Store.Now(),"success");
    Store.RemoveAccount(config,account); Require(config.Accounts.Count==0 && config.SelectedId=="" && Store.Read().Accounts.Count==0,"删除账号先移除配置及选中项");

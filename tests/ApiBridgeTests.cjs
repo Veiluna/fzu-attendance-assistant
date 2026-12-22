@@ -11,7 +11,8 @@ const root=path.dirname(bridge);
 // 使用 Git blob ID 校验实际发货的 JS，离线构建也可以在没有 .git 的目录中执行。
 const upstreamBlobs = {
  // 桌面 1.5.5 增加手动验证码登录，见 SmsLoginTests.cjs。
- 'bridge.js': '1afc363ce7123c18603ba6f16e653a2dd165be47',
+ // 1.5.7 只增加可选的诊断输出。签到核心的上游校验值保持不变。
+ 'bridge.js': '57154d38d3833eb93a05035d09434a636a6316b3',
  'index.js': '94496a9a552c2c4a13d325afee8a569b46268d77',
  'lib/api.js': 'fe1c89fef29171046e9b85c5cb6f3442aa4d1358',
  'lib/auth-chain.js': 'bf02a5eb50f10f52bc5b649c0321eb3b668538fc',
@@ -39,7 +40,7 @@ function invoke(scenario,options={},asyncMode=false) {
  const midnight=Date.parse(today+'T00:00:00+08:00')+86400000;
  Date.now=()=>start;
  let ran=false;
- function countCall(name){fs.appendFileSync(${JSON.stringify(callsFile)},name+'\\n');}
+ function countCall(name){fs.appendFileSync(${JSON.stringify(callsFile)}+(process.env.FZU_LOG_V1==='0'?'.baseline':''),name+'\\n');}
  const api={init:async()=>{
   countCall('status');
   if(scenario==='today'||(scenario==='submitted'&&ran))return {statusData:{status:'SUCCESS',createTime:today+' 21:05:00'}};
@@ -50,6 +51,9 @@ function invoke(scenario,options={},asyncMode=false) {
  }};
  async function resolveApi(cfg,store,interactive){
   countCall('auth');
+  console.log('[21:05:00]', '[API] POST /init.action -> 500');
+  console.log('[21:05:00]', '[API] POST /init.action -> 200 secret password');
+  console.log('[21:05:00]', '[init] secret account 119.195,26.0602');
   if(scenario==='auth-error')throw new Error('secret password');
   if(scenario==='sms'){
    if(!interactive&&global.fzuSmsInput)throw new Error('background sms');
@@ -68,6 +72,8 @@ function invoke(scenario,options={},asyncMode=false) {
   if(scenario==='unknown-result')return {kind:'unexpected'};
   ran=true;
   countCall('submit');
+  console.log('[21:05:00]', '[geo] 服务端围栏校验: 未通过');
+  console.log('[21:05:00]', '[API] GET /clockIn.action -> 200');
   if(scenario==='throw-submit')throw new Error('secret password');
   if(scenario==='retry-submit')return {kind:'retry',msg:'签到提交失败: secret password'};
   if(scenario==='crossed-during-run')Date.now=()=>midnight;
@@ -80,8 +86,33 @@ function invoke(scenario,options={},asyncMode=false) {
  require(${JSON.stringify(bridge)});`;
  const input=JSON.stringify({account:'test-'+scenario,accountId:scenario,password:'secret',lng:119.195,lat:26.0602,dry:false,interactive:false,dataDir:path.join(dataDir,scenario),...options})+'\n'+JSON.stringify({code:'123456'})+'\n';
  if(asyncMode)return new Promise((resolve,reject)=>{const child=cp.execFile(process.execPath,['-e',setup],{encoding:'utf8'},(error,out)=>error?reject(error):resolve(out.trim().split('\n').map(line=>JSON.parse(line))));child.stdin.end(input);});
- const out=cp.execFileSync(process.execPath,['-e',setup],{input,encoding:'utf8'});
- return out.trim().split('\n').map(line=>JSON.parse(line));
+ const before=calls().length;
+ function execute(enabled) {
+  const child=cp.spawnSync(process.execPath,['-e',setup],{
+   input,encoding:'utf8',env:{...process.env,FZU_LOG_V1:enabled?'1':'0'}
+  });
+  assert.equal(child.status,0,scenario);
+  return child;
+ }
+ fs.writeFileSync(callsFile+'.baseline','');
+ const baseline=execute(false);
+ const expected=fs.readFileSync(callsFile+'.baseline','utf8').trim().split('\n');
+ const actual=execute(true);
+ assert.equal(actual.stdout,baseline.stdout,scenario+' 诊断不能改变标准输出');
+ assert.deepEqual(calls().slice(before),expected,scenario+' 诊断不能改变调用顺序');
+ assert.equal(baseline.stderr,'');
+ assert.match(actual.stderr,/^FZU1 [A-Z_]+( [a-z]+=[A-Z0-9]+)*\n$/);
+ assert.doesNotMatch(actual.stderr,/secret|119\.195|password|123456|test-/i);
+ assert.match(actual.stderr,/init=500/);
+ assert.doesNotMatch(actual.stderr,/init=200/);
+ if(!options.dry) {
+  const codes={'no-plan':'NO_PLAN','not-open':'NOT_OPEN','window-ended':'ENDED','fence-error':'OUTSIDE',
+   'no-fence':'NO_FENCE','retry-submit':'SUBMIT_FAILED','auth-retry':'AUTH_REQUIRED','auth-error':'AUTH_ERROR',
+   'today':'ALREADY','submitted':'SUBMITTED','unknown-result':'UNKNOWN'};
+  if(codes[scenario])assert.ok(actual.stderr.startsWith('FZU1 '+codes[scenario]+' '),scenario+' '+actual.stderr);
+  if(scenario==='submitted')assert.match(actual.stderr,/geo=MISS submit=200/);
+ } else assert.match(actual.stderr,scenario==='auth-error'?/^FZU1 AUTH_ERROR /:/^FZU1 PROBE/);
+ return actual.stdout.trim().split('\n').map(line=>JSON.parse(line));
 }
 function calls(){return fs.existsSync(callsFile)?fs.readFileSync(callsFile,'utf8').trim().split('\n'):[];}
 function count(){return calls().filter(call=>call==='submit').length;}

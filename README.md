@@ -17,6 +17,8 @@ Windows 桌面端通过智汇福大接口查询和提交晚点名。可以在同
 
 “最近七天日志”和“云端同步”是全局功能。日志汇总本机所有账号今天及之前六个自然日的记录，所有账号共用一套云端同步设置。密码由当前 Windows 用户加密保存。安装版数据位于 `%LOCALAPPDATA%\FzuAttendanceAssistant`，便携版数据位于程序所在文件夹。升级前请退出托盘程序，保留原数据目录。
 
+从 1.5.7 起，在「最近七天日志」中用操作编号关联同一次请求的开始和结果。日志中的账号序号按运行时列表顺序显示。常见事件及诊断范围见[使用说明](使用说明.md#查看日历和日志)。
+
 ## 源码与构建
 
 在 Windows x64 上使用 PowerShell 运行 `./build.ps1`，生成的便携程序位于 `dist/portable`。需要 .NET Framework 4.8。首次构建会下载固定版本的 Node.js 并校验哈希。运行 `./tests/run-offline.ps1` 可执行离线测试。运行 `./release.ps1 -PortableOnly` 可生成便携 ZIP 和 SHA-256 校验文件。制作安装包还需要 Inno Setup，可运行 `./release.ps1 -IsccPath '安装目录\ISCC.exe'`。

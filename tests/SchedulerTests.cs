@@ -91,8 +91,42 @@ static class SchedulerTests {
   }finally{Thread.CurrentThread.CurrentCulture=oldCulture;}
   await UpstreamSchedulingTests();
   await DesktopBridgePipeTests();
+  await LogIsolationTests();
   Assert(Rules.ValidTime("21:00")&&Rules.ValidTime("23:59")&&!Rules.ValidTime("20:59")&&!Rules.ValidTime("24:00"),"时段边界");
   Assert(!Rules.InWindow(new DateTime(2026,12,8,0,0,0)),"跨日守卫");
+ }
+ static async Task LogIsolationTests(){
+  foreach(var line in new[]{"FZU1 SUBMITTED token=secret","FZU1 AUTH_ERROR init=999",
+   "FZU1 SUBMITTED\nFZU1 SUBMIT_FAILED","FZU1 INVALID","FZU1 SMS_OK geo=invalid"})
+   Assert(RunLog.ReadDiagnostic(line)==null,"不接受含有未知字段或重复记录的诊断");
+  var a=new Account{ApiAccount="private-diagnostic-user",Label="private-label"};
+  var messages=new List<string>();int calls=0,records=0;
+  var engine=new Engine(new Config{Accounts=new List<Account>{a}},messages.Add){
+   Clock=()=>new DateTime(2026,12,10,22,0,0),
+   WriteRecord=(x,d,s)=>{Assert(s=="success","日志异常不修改签到结果");records++;},
+   ApiCheck=(x,d,i,state)=>{calls++;state("开始");return Task.FromResult(new ApiResult{
+    Success=true,Message="完成",Diagnostic=RunLog.ReadDiagnostic("FZU1 SUBMITTED init=200 submit=200")
+   });}
+  };
+  var file=Store.FilePath("运行日志.txt");
+  using(var locked=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.None))
+   await engine.Check(a,false,true);
+  Assert(calls==1&&records==1&&String.Join(",",messages)=="开始,完成","独占锁阻止日志写入时调用、日历和界面均不变");
+  int n=File.ReadAllLines(file).Length;
+  await engine.Check(a,false,true);
+  var lines=File.ReadAllLines(file);
+  Assert(lines.Length==n+2&&lines[n].Contains("[账号序号 1]")&&lines[n].Contains("[START]")&&lines[n+1].Contains("[SUBMITTED]"),"操作开始与结果各一行");
+  var id=System.Text.RegularExpressions.Regex.Match(lines[n],@"\[操作 [a-f0-9]{8}\]");
+  Assert(id.Success&&lines[n+1].Contains(id.Value)&&!String.Join("",lines).Contains("private-diagnostic-user"),"同一次操作编号相同且不落盘账号");
+  var log=new RunLog(new Config{Accounts=new List<Account>{a}},a,"手动签到",messages.Add);
+  log.Finish(new ApiResult{Diagnostic=RunLog.ReadDiagnostic("FZU1 SUBMITTED")},"");
+  log.Finish(new ApiResult{Diagnostic=RunLog.ReadDiagnostic("FZU1 SUBMITTED")},"失败");
+  log.Finish(new ApiResult{Success=true,Diagnostic=RunLog.ReadDiagnostic("FZU1 SUBMIT_FAILED")},"成功");
+  log.Finish(new ApiResult{Diagnostic=RunLog.ReadDiagnostic("FZU1 PROBE_OK init=200")},"检查连接完成");
+  var logged=File.ReadAllLines(file);
+  Assert(logged[lines.Length].Contains("[EMPTY]")&&logged[lines.Length+1].Contains("[RESULT_UNKNOWN]")&&logged[lines.Length+2].Contains("[RESULT_OK]"),"诊断与业务结果冲突时以原业务结果为准");
+  Assert(logged[lines.Length+3].Contains("[PROBE_OK]"),"连接检查的 success=false 不代表连接失败");
+  Assert(RunLog.ReadDiagnostic("FZU1 CANCELLED")=="CANCELLED","支持验证码登录取消事件");
  }
  static async Task UpstreamSchedulingTests(){
   DateTime now=new DateTime(2026,12,21,21,5,0);
@@ -199,14 +233,16 @@ try {{
     Assert(!closed.Success&&launches==0,"午夜后桌面 API 不启动普通签到");
    }
 
-   reply=@"[Console]::WriteLine('{""success"":true,""message"":""offline-pipe-success""}')";
+   reply=@"[Console]::Error.WriteLine('FZU1 SUBMITTED init=500 init=200 geo=OK submit=200')
+ [Console]::WriteLine('{""success"":true,""message"":""offline-pipe-success""}')";
    account.FixedPosition="119.25,26.125,unused";
    await engine.Check(account,false,false);
    Assert(launches==1&&messages.FindAll(message=>message=="offline-pipe-success").Count==1,"以原版规则取前两个坐标字段，读取真实布尔成功并反馈一次");
    Assert(Store.History(account)[now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)]=="success","真实管道成功写入日历");
 
    account.Id=Guid.NewGuid().ToString("N");
-   reply=@"[Console]::WriteLine('{""success"":false,""message"":""offline-pipe-false""}')";
+   reply=@"[Console]::Error.WriteLine('FZU1 OUTSIDE init=200 token=private-detail')
+ [Console]::WriteLine('{""success"":false,""message"":""offline-pipe-false""}')";
    await engine.Check(account,false,false);
    Assert(launches==2&&messages.Contains("offline-pipe-false"),"真实管道传回布尔 false");
    Assert(Store.History(account)[now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)]=="failed","真实管道 false 写入未完成");
@@ -234,7 +270,11 @@ try {{
    Assert(launches==5&&messages.Contains("offline-pipe-probe")&&Store.History(account).Count==0,"时段外检查连接仍按 dry 启动且不写日历");
 
    string log=File.ReadAllText(Store.FilePath("运行日志.txt"));
-   Assert(Array.FindAll(log.Split('\n'),line=>line.Contains("offline-pipe-success")).Length==1,"接口成功结果只写一条运行日志");
+   var events=Array.FindAll(log.Split('\n'),line=>line.Contains("[SUBMITTED]"));
+   Assert(events.Length==1&&events[0].Contains("手动签到")&&events[0].Contains("耗时")&&events[0].Contains("初始化=500")&&events[0].Contains("提交=200"),"接口成功结果仅写一次并保留多次HTTP响应");
+   Assert(log.Contains("[EMPTY]")&&log.Contains("[检查连接]")&&log.Contains("[CANCELLED]"),"区分空回包、连接检查和取消");
+   Assert(!log.Contains("private-detail")&&!log.Contains("offline-pipe-")&&!log.Contains("119.25")&&!log.Contains("26.125"),"不落盘任意管道正文与坐标");
+   Assert(!String.Join("",messages).Contains("FZU1")&&!String.Join("",messages).Contains("SUBMITTED"),"诊断数据不进入托盘消息");
    string presented=String.Join("\n",messages)+log;
    Assert(!presented.Contains(stderr)&&!presented.Contains(login)&&!presented.Contains(password)&&!presented.Contains("offline-pipe-fixture-error"),"stderr、账号和密码未进入界面或运行日志");
   }finally{ApiBackend.Launch=previousLaunch;}
