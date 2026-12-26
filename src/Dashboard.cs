@@ -12,15 +12,17 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace FzuAttendance {
-internal class Dashboard : Window {
+internal partial class Dashboard : Window {
  readonly Config config;
  public readonly UserControl Root;
  public Action<Account> CheckRequested,ProbeRequested,SmsLoginRequested;
  public Action<Account> AccountSaved;
- public Action UpdateRequested,UpdateSourceChanged;
+ public Action UpdateRequested,UpdateSourceChanged,CancelUpdateRequested;
  internal Action<bool,string,string,string> SaveCloud;
  internal Action<string> SyncCloud;
  internal Func<bool,bool> SaveLabelSharing;
+ internal Func<bool,bool,System.Threading.Tasks.Task<bool>> SaveDelivery;
+ bool savingDelivery;
  bool shareLabels,canShareLabels;
  public Func<bool> IsBusy,ReadStartup;
  public Action<bool> WriteStartup;
@@ -97,8 +99,15 @@ internal class Dashboard : Window {
   Hook("DefaultUpdateSource",delegate{SaveUpdateSource(UpdateClient.DefaultSource);});
   LoadUpdateSource();
   Hook("CheckUpdate",delegate{if(UpdateRequested!=null)UpdateRequested();});
+  Hook("CancelUpdate",delegate{if(CancelUpdateRequested!=null)CancelUpdateRequested();});
+  Hook("BrowserUpdate",delegate{
+   try{
+    var page=UpdateClient.ReleasePage(config.UpdateSource);
+    using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page){UseShellExecute=true})){}
+   }catch{RefreshStatus("无法打开浏览器，请手动访问已保存仓库的 GitHub 发布页。");}
+  });
   Hook("DefaultPosition",delegate{string[] p=Account.DefaultPosition.Split(',');Find<TextBox>("Longitude").Text=p[0];Find<TextBox>("Latitude").Text=p[1];});
-  Hook("RefreshLogs",PopulateLogDates);
+  SetupLogs();
   Hook("YearPicker",delegate{ToggleCalendarPanel("YearPanel");});Hook("MonthPicker",delegate{ToggleCalendarPanel("MonthPanel");});
   Find<CheckBox>("StartupToggle").Click+=delegate{
    bool wanted=Find<CheckBox>("StartupToggle").IsChecked==true;
@@ -164,6 +173,8 @@ internal class Dashboard : Window {
    if(SaveLabelSharing(requested)){shareLabels=requested;share.IsChecked=requested;}
   };
   Hook("SyncNow",delegate{RequestCloud("normal");});
+  Find<CheckBox>("ReceiveAccounts").Click+=ChangeDelivery;
+  Find<CheckBox>("ShareSuffix").Click+=ChangeDelivery;
   Hook("UseLocalPlan",delegate{RequestCloud("local");});
   Hook("UseRemotePlan",delegate{RequestCloud("remote");});
   LoadCloud(false,"","school-pc",false);
@@ -174,8 +185,41 @@ internal class Dashboard : Window {
   Find<CheckBox>("ShareLabels").IsChecked=shareLabels;
   Find<CheckBox>("CloudEnabled").IsEnabled=!managed;
   cloudEnabled=enabled;cloudUrl=url??"";cloudDevice=id??"";cloudHasToken=hasToken;
+  LoadDelivery();
   RestoreCloudEditor();
   CloudStatus(enabled?"已启用，等待确认最新计划。":"未启用云端同步。",false);
+ }
+ void LoadDelivery(){
+  var options=config.Cloud==null?null:config.Cloud.Delivery;
+  Find<StackPanel>("DeliveryOptions").Visibility=cloudEnabled&&cloudHasToken?Visibility.Visible:Visibility.Collapsed;
+  Find<CheckBox>("ReceiveAccounts").IsChecked=options!=null&&options.Enabled;
+  Find<CheckBox>("ShareSuffix").IsChecked=options!=null&&options.ShareSuffix;
+  DeliveryStatus(options==null?"后四位仅供管理员核对。接收的账号默认暂停自动签到。":options.Pending?"等待同步确认。":"");
+ }
+ internal void DeliveryStatus(string message){
+  var options=config.Cloud==null?null:config.Cloud.Delivery;
+  string fingerprint=options!=null&&options.Enabled?"公钥指纹 "+AccountDelivery.KeyId(options.N).Substring(0,16)+"  ":"";
+  Find<TextBlock>("DeliveryMessage").Text=fingerprint+message;
+ }
+ internal void AccountReceived(){
+  RebuildList(config.SelectedId);
+  RefreshStatus("已接收云端账号。请在账号设置中核对位置并检查连接，自动签到默认关闭。");
+ }
+ async void ChangeDelivery(object sender,RoutedEventArgs e){
+  var receive=Find<CheckBox>("ReceiveAccounts").IsChecked==true;
+  var suffix=Find<CheckBox>("ShareSuffix").IsChecked==true;
+  LoadDelivery();
+  if(savingDelivery||SaveDelivery==null||!canShareLabels||HasEdits||Busy())return;
+  bool key=sender==Find<CheckBox>("ReceiveAccounts");
+  string prompt=key?(receive?"允许本设备的管理员加密发送完整登录账号和密码？电脑收到后会自动添加，自动签到默认关闭。请先核对服务地址与设备。":"关闭接收会删除本机接收密钥。同步后将清除未接收的账号。"):
+   (suffix?"允许管理员查看本设备所有登录账号的后四位？完整账号和密码不会随计划上传。":"关闭后将在下次同步时清除云端账号后四位。");
+  int version=cloudEditVersion;
+  var original=config.Cloud;
+  if(Ask(prompt,MessageBoxButton.YesNo)!=MessageBoxResult.Yes||version!=cloudEditVersion||original!=config.Cloud||HasEdits||Busy())return;
+  savingDelivery=true;RefreshCloudActions();
+  try{if(await SaveDelivery(receive,suffix))LoadDelivery();else DeliveryStatus("没有更改设置，请等同步结束后重试。");}
+  catch{DeliveryStatus("设置未保存，请稍后重试。");}
+  finally{savingDelivery=false;RefreshCloudActions();}
  }
  void RestoreCloudEditor(){
   loadingCloud=true;
@@ -210,6 +254,7 @@ internal class Dashboard : Window {
  void RefreshCloudActions(){
   bool ready=cloudEnabled&&cloudHasToken&&!cloudDirty;
   Find<CheckBox>("ShareLabels").IsEnabled=canShareLabels&&ready;
+  Find<StackPanel>("DeliveryOptions").IsEnabled=canShareLabels&&ready&&!savingDelivery;
   Find<Button>("SyncNow").IsEnabled=ready;
   Find<WrapPanel>("CloudConflict").Visibility=ready&&cloudConflict?Visibility.Visible:Visibility.Collapsed;
  }
@@ -385,6 +430,13 @@ internal class Dashboard : Window {
    foreach(var badge in row.Children.OfType<TextBlock>().Where(block=>Convert.ToString(block.Tag)=="SuccessBadge"))
     badge.Visibility=success?Visibility.Visible:Visibility.Collapsed;
   }
+ }
+ internal void UpdateControls(string message,bool failed){
+  var text=Find<TextBlock>("UpdateProgress");text.Text=message??"";
+  text.Visibility=message==null?Visibility.Collapsed:Visibility.Visible;
+  Find<Button>("CancelUpdate").Visibility=!failed&&message!=null?Visibility.Visible:Visibility.Collapsed;
+  Find<Button>("BrowserUpdate").Visibility=failed?Visibility.Visible:Visibility.Collapsed;
+  var check=Find<Button>("CheckUpdate");check.Content=failed?"重新检查":"检查更新";check.IsEnabled=failed||message==null;
  }
  void LoadUpdateSource(){Find<TextBox>("UpdateSourceInput").Text=config.UpdateSource;Find<TextBlock>("CurrentUpdateSource").Text="当前来源："+config.UpdateSource;RefreshUpdateSourceState();}
  void RefreshUpdateSourceState(){
@@ -623,7 +675,14 @@ internal class Dashboard : Window {
  internal bool HasEdits{get{return dirty||cloudDirty;}}
  internal void PlanChanged(){
   var account=Selected;
-  if(account!=null)Find<CheckBox>("AutoEnabled").IsChecked=account.Enabled;
+  if(account!=null&&!dirty){
+   Find<CheckBox>("AutoEnabled").IsChecked=account.Enabled;
+   if(Rules.ValidTime(account.Time)){
+    loading=true;
+    try{Find<TextBox>("HourPicker").Text=account.Time.Substring(0,2);Find<TextBox>("MinutePicker").Text=account.Time.Substring(3);}
+    finally{loading=false;}
+   }
+  }
   RefreshStatus("自动签到计划已更新。");
  }
  public void RefreshCalendar(){
@@ -674,14 +733,14 @@ internal class Dashboard : Window {
    DateTime day=DateTime.ParseExact(date,"yyyy-MM-dd",CultureInfo.InvariantCulture);
    var button=new Button{
     Content=day==logDay?"今天":day.ToString("M/d",CultureInfo.InvariantCulture),
-    Tag=date,ToolTip=date,Padding=new Thickness(10,8,10,8),Margin=new Thickness(0,0,7,7)
+    Tag=date,ToolTip=date,Padding=new Thickness(7,6,7,6),Margin=new Thickness(0,0,6,7)
    };
    System.Windows.Automation.AutomationProperties.SetName(button,date+" 日志");
-   button.Click+=delegate{selectedLogDate=chosen;RefreshLogButtons();LoadLogs();};
+   button.Click+=delegate{selectedLogDate=chosen;RefreshLogButtons();ResetLogs();};
    panel.Children.Add(button);
   }
   RefreshLogButtons();
-  LoadLogs();
+  ResetLogs();
  }
  void RefreshLogButtons(){
   foreach(Button button in Find<WrapPanel>("LogDates").Children){
@@ -690,18 +749,30 @@ internal class Dashboard : Window {
    button.Background=(Brush)new BrushConverter().ConvertFromString(selected?"#E5EDF8":"#FFFFFF");
   }
  }
- internal string SafeLog(string value){
-  string text=Regex.Replace(value??"",@"(?i)[a-f0-9]{64,}","[密钥已隐藏]");
-  foreach(var account in config.Accounts){if(!String.IsNullOrEmpty(account.ApiAccount))text=text.Replace(account.ApiAccount,"[账号已隐藏]");if(!String.IsNullOrEmpty(account.ApiSecret))text=text.Replace(account.ApiSecret,"[凭据已隐藏]");}
-  string password=Find<PasswordBox>("LoginPassword").Password;if(password.Length>0)text=text.Replace(password,"[密码已隐藏]");
-  string revealed=Find<TextBox>("RevealedPassword").Text;if(revealed.Length>0)text=text.Replace(revealed,"[密码已隐藏]");
-  return Regex.Replace(text,@"(?i)(password|passwd|token|cookie|authorization|secret|密码|验证码|密钥)\s*[:=：]\s*(?:Bearer\s+)?[^\s,;]+","$1=[已隐藏]");
+ internal string SafeLog(string value){return LogRedactor()(value);}
+ // 旧日志没有可靠的引号、转义和字段分隔规则。保留第一个敏感键之前的诊断，隐藏后续内容。
+ static readonly Regex SensitiveLogField=new Regex(
+  @"(account|username|password|passwd|token|secret|cookie|authorization|api[_-]?key|账号|用户名|密码|验证码|密钥)[\\'""\s]*[:=：][\s\S]*",
+  RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+ // 在 UI 线程截取当前凭据，后台只做字符串处理，不访问控件和正在编辑的账号集合。
+ Func<string,string> LogRedactor(){
+  var masks=new Dictionary<string,string>();
+  foreach(var account in config.Accounts){
+   if(!String.IsNullOrEmpty(account.ApiAccount))masks[account.ApiAccount]="[账号已隐藏]";
+   if(!String.IsNullOrEmpty(account.ApiSecret))masks[account.ApiSecret]="[凭据已隐藏]";
+  }
+  string password=Find<PasswordBox>("LoginPassword").Password;if(password.Length>0)masks[password]="[密码已隐藏]";
+  string revealed=Find<TextBox>("RevealedPassword").Text;if(revealed.Length>0)masks[revealed]="[密码已隐藏]";
+  if(config.Cloud!=null&&!String.IsNullOrEmpty(config.Cloud.ProtectedToken))masks[config.Cloud.ProtectedToken]="[凭据已隐藏]";
+  var replacements=masks.OrderByDescending(pair=>pair.Key.Length).ToArray();
+  return delegate(string value){
+   // 先识别键，避免账号或密码恰好与字段名相同，替换后漏掉字段值。
+   string text=SensitiveLogField.Replace(value??"","$1=[已隐藏]");
+   text=Regex.Replace(text,@"(?i)[a-f0-9]{64,}","[密钥已隐藏]");
+   foreach(var pair in replacements)text=text.Replace(pair.Key,pair.Value);
+   return text;
+  };
  }
- void LoadLogs(){try{
-  string date=selectedLogDate;if(date==null)return;string path=Store.FilePath("运行日志.txt");var recent=new Queue<string>(4000);
-  if(File.Exists(path))foreach(string line in File.ReadLines(path))if(line.StartsWith(date+" ",StringComparison.Ordinal)){if(recent.Count==4000)recent.Dequeue();recent.Enqueue(line);}
-  Find<TextBox>("LogsText").Text=recent.Count==0?"当日暂无运行记录。":String.Join(Environment.NewLine,recent.Select(SafeLog));Find<TextBox>("LogsText").ScrollToEnd();
- }catch{Find<TextBox>("LogsText").Text="日志读取失败，请检查文件权限后刷新。";}}
  public static void Render(string dir,Config config){Directory.CreateDirectory(dir);var view=new Dashboard(config);view.Persist=delegate{};view.Width=1160;view.Height=820;for(int i=0;i<3;i++){view.Find<TabControl>("MainTabs").SelectedIndex=i;view.Root.Measure(new Size(1160,820));view.Root.Arrange(new Rect(0,0,1160,820));view.Root.UpdateLayout();var bitmap=new RenderTargetBitmap(1160,820,96,96,PixelFormats.Pbgra32);bitmap.Render(view.Root);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var stream=File.Create(Path.Combine(dir,new[]{"calendar","accounts","logs"}[i]+".png")))encoder.Save(stream);}view.Close();}
 }
 }

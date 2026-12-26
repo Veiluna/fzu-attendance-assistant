@@ -23,5 +23,10 @@ if (!$PortableOnly) {
 $fzuZip = Join-Path $fzuRelease "FzuAttendanceAssistant-$fzuVersion-win-x64.zip"
 Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $fzuPortable | ForEach-Object { $_.FullName }) -DestinationPath $fzuZip -Force
 $fzuArtifacts += $fzuZip
+# 仅发布运行模块、迁移脚本和部署说明。测试数据、环境配置和密钥不入包。
+$fzuWorker = Join-Path $fzuRelease "FzuPlan-Worker-$fzuVersion.zip"
+$fzuModules = @('cloud\worker.mjs','cloud\admin.mjs','cloud\admin-ui.mjs','cloud\delivery.mjs','cloud\schema.sql','docs\cloud-sync.md','docs\cloud-openapi.json')
+Compress-Archive -LiteralPath ($fzuModules | ForEach-Object { Join-Path $PSScriptRoot $_ }) -DestinationPath $fzuWorker -Force
+$fzuArtifacts += $fzuWorker
 $fzuArtifacts | ForEach-Object { $fzuHash=Get-FileHash -LiteralPath $_ -Algorithm SHA256; $fzuHash.Hash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($_) } | Set-Content -LiteralPath (Join-Path $fzuRelease 'SHA256SUMS.txt') -Encoding ascii
 Write-Output ('发布文件：' + $fzuRelease)

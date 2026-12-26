@@ -161,7 +161,7 @@ async function runOnce(cfg, store, { forceNow = false, interactive = true, lng, 
 
   if (data.statusData?.status === 'SUCCESS' || data.statusData?.status === 'PROCESSING') {
     log(`✓ 今日已签到（${data.statusData.status}，${data.statusData.createTime || ''}）`);
-    return { kind: 'success', already: true };
+    return { kind: 'success', already: true, seen: data.statusData.status, created: data.statusData.createTime };
   }
 
   const tsResp = await api.currentTimestamp().catch(() => null);
@@ -255,12 +255,14 @@ async function runOnce(cfg, store, { forceNow = false, interactive = true, lng, 
     try {
       const r = await api.clockIn(payload);
       const attn = r?.attn || {};
+      let verified;
       log(`✓ 签到成功: ${attn.checkInTime || fmtDateTime(new Date())} @ ${attn.actualLocation || actualLocation}`);
       try {
         const v = await api.init();
+        verified = v.statusData?.status;
         log(`[verify] 服务端状态: ${v.userData?.FState} / ${v.statusData?.status || '—'}`);
       } catch {}
-      return { kind: 'success' };
+      return { kind: 'success', verified };
     } catch (e) {
       lastErr = e;
       const msg = String(e.message);

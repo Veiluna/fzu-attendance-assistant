@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 
 namespace FzuAttendance {
 public sealed class CloudBinding {
+ public DeliverySettings Delivery;
  public string Url="",Device="",ProtectedToken="",Digest="";
  public long Revision;
  public long PendingRevision,ConflictRevision;
@@ -40,6 +41,9 @@ public sealed class CloudBinding {
  byte[] Context(){return Encoding.UTF8.GetBytes("FzuCloud/v1/"+Url+"/"+Device);}
  internal void SetToken(string value){
   Validate(Device,value);
+  if(!String.IsNullOrEmpty(ProtectedToken)&&Delivery!=null){
+   try{if(Token()!=value)Delivery=null;}catch{Delivery=null;}
+  }
   ProtectedAgent="";
   ProtectedToken=Convert.ToBase64String(ProtectedData.Protect(Encoding.ASCII.GetBytes(value),Context(),DataProtectionScope.CurrentUser));
  }
@@ -66,8 +70,9 @@ internal sealed class CloudResponse {
    ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
    var request=(HttpWebRequest)WebRequest.Create(url+"/v1/devices/"+device+"/"+action);
    request.Method="POST";request.AllowAutoRedirect=false;request.ContentType="application/json";
-   request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/1.5";
+   request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/1.6";
    request.Headers["Authorization"]="Bearer "+token;
+   if(action=="sync")request.Headers["X-Fzu-Plan-Time"]="1";
    byte[] bytes=Encoding.UTF8.GetBytes(body);
    if(bytes.Length>131072)throw new InvalidDataException();
    request.ContentLength=bytes.Length;
@@ -206,8 +211,9 @@ internal sealed class CloudSync {
   foreach(var row in rows){
    var data=Fields(row,"id","enabled","time","plans");
    var original=current.Accounts[parsed.Accounts.Count];
-   if((string)data["id"]!=original.Id||(string)data["time"]!=original.Time)throw new InvalidDataException();
-   var account=new Account{Id=original.Id,Time=original.Time,Enabled=(bool)data["enabled"]};
+   var time=data["time"] as string;
+   if((string)data["id"]!=original.Id||!Rules.ValidTime(time))throw new InvalidDataException();
+   var account=new Account{Id=original.Id,Time=time,Enabled=(bool)data["enabled"]};
    foreach(var pair in (Dictionary<string,object>)data["plans"]){
     string value=pair.Value as string;DateTime date;
     if(!DateTime.TryParseExact(pair.Key,"yyyy-MM-dd",Inv,DateTimeStyles.None,out date)||

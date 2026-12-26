@@ -12,6 +12,7 @@ internal static class OfflineTests {
    Store.SetTestRoot(Path.Combine(root,"shared"));
    SchedulerTests.Run().GetAwaiter().GetResult();
    CloudTests.Run(Path.Combine(root,"cloud")).GetAwaiter().GetResult();
+   DeliveryTests.Run(Path.Combine(root,"delivery")).GetAwaiter().GetResult();
    DeviceManagerTests.Run(Path.Combine(root,"devices")).GetAwaiter().GetResult();
    DeviceWindowTests.Run();
    DashboardTests.Run();

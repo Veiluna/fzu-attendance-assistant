@@ -8,14 +8,16 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 namespace FzuAttendance {
-sealed class ReleaseUpdate {public Version Version;public string Name,Url,Hash,Source;}
+sealed class ReleaseUpdate {public Version Version;public string Name,Url,Hash,Source;public long AssetId,Size;}
 static class UpdateClient {
  internal const string DefaultSource="Veiluna/fzu-attendance-assistant";
+ const long InstallerLimit=64*1024*1024;
  sealed class UpdateResponse {public string Url,Text;}
  enum TransferKind {Metadata,Page,Asset}
  sealed class HttpReply : IDisposable {
-  public int Status;public string Location,Url;public Stream Body;public Action Close;bool disposed;
+  public int Status;public string Location,Url,Range;public long Length=-1;public Stream Body;public Action Close;bool disposed;
   public void Dispose(){if(disposed)return;disposed=true;try{if(Body!=null)Body.Dispose();}finally{if(Close!=null)Close();}}
  }
  public static string NormalizeSource(string input){
@@ -44,9 +46,36 @@ static class UpdateClient {
   return !automatic||!Version.TryParse(skippedVersion,out skipped)||latest>skipped;
  }
  const string Repository="https://github.com/"+DefaultSource+"/";
- static HttpReply RequestOnce(string url){ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;var request=(HttpWebRequest)WebRequest.Create(url);request.AllowAutoRedirect=false;request.UserAgent="FzuAttendanceAssistant";request.Timeout=30000;request.ReadWriteTimeout=60000;
-  try{var response=(HttpWebResponse)request.GetResponse();try{return new HttpReply{Status=(int)response.StatusCode,Location=response.Headers[HttpResponseHeader.Location],Body=response.GetResponseStream(),Close=response.Close};}catch{response.Close();throw;}}
-  catch(WebException error){var reply=error.Response as HttpWebResponse;try{Store.Log("更新连接失败："+new Uri(url).Host+"；"+error.Status+"；HTTP="+(reply==null?"无":((int)reply.StatusCode).ToString()));}finally{if(error.Response!=null)error.Response.Close();}throw;}
+ internal static string ReleasePage(string source){return RepositoryUrl(source)+"releases/latest";}
+ sealed class HttpFailure : WebException {
+  internal readonly int Code;
+  internal HttpFailure(int code):base("更新服务返回 HTTP "+code,WebExceptionStatus.ProtocolError){Code=code;}
+ }
+ static HttpReply RequestOnce(string url,long offset,CancellationToken token){
+  ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
+  var request=(HttpWebRequest)WebRequest.Create(url);
+  request.AllowAutoRedirect=false;request.UserAgent="FzuAttendanceAssistant";request.Timeout=15000;request.ReadWriteTimeout=25000;
+  if(offset>0)request.AddRange(checked((int)offset));
+  if(url.StartsWith("https://api.github.com/",StringComparison.Ordinal)&&url.Contains("/releases/assets/"))request.Accept="application/octet-stream";
+  var registration=token.Register(request.Abort);
+  try{
+   HttpWebResponse response;
+   try{response=(HttpWebResponse)request.GetResponse();}
+   catch(WebException error){
+    var reply=error.Response as HttpWebResponse;
+    try{
+     token.ThrowIfCancellationRequested();
+     Store.Log("更新连接失败："+request.RequestUri.Host+"；"+error.Status+"；HTTP="+(reply==null?"无":((int)reply.StatusCode).ToString()));
+     if(reply!=null)throw new HttpFailure((int)reply.StatusCode);
+     throw;
+    }finally{if(error.Response!=null)error.Response.Close();}
+   }
+   try{
+    return new HttpReply{Status=(int)response.StatusCode,Location=response.Headers[HttpResponseHeader.Location],
+     Range=response.Headers[HttpResponseHeader.ContentRange],Length=response.ContentLength,Body=response.GetResponseStream(),
+     Close=delegate{try{response.Close();}finally{registration.Dispose();}}};
+   }catch{response.Close();throw;}
+  }catch{registration.Dispose();throw;}
  }
  static bool SecureTransferUri(string value,out Uri uri){
   uri=null;return value!=null&&Regex.IsMatch(value,@"\Ahttps://[A-Za-z0-9.-]+/",RegexOptions.IgnoreCase)&&
@@ -55,7 +84,11 @@ static class UpdateClient {
  static bool AllowedInitialUri(string url,TransferKind kind){
   Uri uri;if(!SecureTransferUri(url,out uri)||uri.Query!="")return false;
   string path=uri.AbsolutePath,source;
-  if(kind==TransferKind.Metadata){if(!String.Equals(uri.Host,"api.github.com",StringComparison.OrdinalIgnoreCase)||!Regex.IsMatch(path,@"\A/repos/[^/]+/[^/]+/releases/latest\z"))return false;string[] parts=path.Split('/');source=parts[2]+"/"+parts[3];}
+  if(String.Equals(uri.Host,"api.github.com",StringComparison.OrdinalIgnoreCase)){
+   if(kind==TransferKind.Page||!Regex.IsMatch(path,kind==TransferKind.Metadata?@"\A/repos/[^/]+/[^/]+/releases/latest\z":@"\A/repos/[^/]+/[^/]+/releases/assets/[1-9][0-9]*\z"))return false;
+   string[] parts=path.Split('/');source=parts[2]+"/"+parts[3];
+  }
+  else if(kind==TransferKind.Metadata)return false;
   else{if(!String.Equals(uri.Host,"github.com",StringComparison.OrdinalIgnoreCase))return false;string[] parts=path.Split('/');if(parts.Length<4)return false;source=parts[1]+"/"+parts[2];
    if(kind==TransferKind.Page){if(!String.Equals(url,RepositoryUrl(source)+"releases/latest",StringComparison.OrdinalIgnoreCase))return false;}
    else if(!Regex.IsMatch(path,@"\A/[^/]+/[^/]+/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/(?:FzuAttendanceAssistant-Setup-[0-9]+\.[0-9]+\.[0-9]+\.exe|SHA256SUMS\.txt)\z"))return false;
@@ -69,13 +102,13 @@ static class UpdateClient {
   string prefix=initial.Substring(0,initial.Length-"releases/latest".Length)+"releases/tag/";
   return target.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)&&Regex.IsMatch(target.Substring(prefix.Length),@"\Av[0-9]+\.[0-9]+\.[0-9]+\z");
  }
- static HttpReply Response(string url,TransferKind kind){return Response(url,kind,RequestOnce);}
- static HttpReply Response(string url,TransferKind kind,Func<string,HttpReply> send){
+ static HttpReply Response(string url,TransferKind kind,Func<string,HttpReply> send,bool resume=false){
   if(!AllowedInitialUri(url,kind))throw new InvalidOperationException("更新请求来源无效。");string current=url;
   for(int redirects=0;;redirects++){
-   HttpReply reply=send(current);if(reply.Status==200){reply.Url=current;return reply;}
+   HttpReply reply=send(current);if(reply.Status==200||(resume&&reply.Status==206)){reply.Url=current;return reply;}
    try{
-    if(reply.Status!=301&&reply.Status!=302&&reply.Status!=303&&reply.Status!=307&&reply.Status!=308)throw new WebException("更新服务返回了无效状态。");
+    if(reply.Status==206)throw new InvalidOperationException("更新服务返回了未请求的分段数据。");
+    if(reply.Status!=301&&reply.Status!=302&&reply.Status!=303&&reply.Status!=307&&reply.Status!=308)throw new HttpFailure(reply.Status);
     Uri next;if(redirects>=3||String.IsNullOrEmpty(reply.Location)||Regex.IsMatch(reply.Location,@"[\x00-\x20\x7f]")||!Uri.TryCreate(new Uri(current),reply.Location,out next)||!AllowedRedirect(url,next.AbsoluteUri,kind))throw new InvalidOperationException("更新服务的重定向来源无效，已停止更新。");
     // Validate the original authority too: Uri otherwise erases explicit :443.
     Uri raw;if(Uri.TryCreate(reply.Location,UriKind.Absolute,out raw)){if(!SecureTransferUri(reply.Location,out raw))throw new InvalidOperationException("更新服务的重定向来源无效，已停止更新。");}
@@ -93,15 +126,114 @@ static class UpdateClient {
   foreach(var value in (IEnumerable)data["assets"]){var asset=(Dictionary<string,object>)value;if(Convert.ToString(asset["name"])!=name||Convert.ToString(asset["state"])!="uploaded")continue;
    string url=Convert.ToString(asset["browser_download_url"]),hash=asset.ContainsKey("digest")?Convert.ToString(asset["digest"]):"";
    if(!MatchesAsset(url,source,tag,name)||!Regex.IsMatch(hash,@"\Asha256:[a-fA-F0-9]{64}\z"))throw new InvalidOperationException("安装包来源或校验信息无效，未进行更新。");
-   return new ReleaseUpdate{Version=new Version(tag.Substring(1)),Name=name,Url=url,Hash=hash.Substring(7),Source=source};
+   long id,size;
+   if(!asset.ContainsKey("id")||!Int64.TryParse(Convert.ToString(asset["id"],CultureInfo.InvariantCulture),NumberStyles.None,CultureInfo.InvariantCulture,out id))id=0;
+   if(!asset.ContainsKey("size")||!Int64.TryParse(Convert.ToString(asset["size"],CultureInfo.InvariantCulture),NumberStyles.None,CultureInfo.InvariantCulture,out size))size=0;
+   return new ReleaseUpdate{Version=new Version(tag.Substring(1)),Name=name,Url=url,Hash=hash.Substring(7),Source=source,AssetId=id,Size=size};
   }throw new InvalidOperationException("最新版安装包尚未上传完成，请稍后再试。");
  }
- static UpdateResponse ReadResponse(string url,int limit,bool redirectOnly){using(var response=Response(url,redirectOnly?TransferKind.Page:(url.StartsWith("https://api.github.com/",StringComparison.Ordinal)?TransferKind.Metadata:TransferKind.Asset))){
-  if(redirectOnly)return new UpdateResponse{Url=response.Url,Text=""};
-  using(var memory=new MemoryStream()){CopyBounded(response.Body,memory,limit);return new UpdateResponse{Url=response.Url,Text=Encoding.UTF8.GetString(memory.ToArray())};}
- }}
+ sealed class Transfer {
+  readonly CancellationToken token;
+  readonly Action<string> report;
+  internal Func<string,long,CancellationToken,HttpReply> Send=RequestOnce;
+  internal Action<int> Delay;
+  internal Transfer(CancellationToken cancellation,Action<string> progress){
+   token=cancellation;report=progress??delegate{};
+   Delay=delegate(int ms){if(token.CanBeCanceled)token.WaitHandle.WaitOne(ms);else Thread.Sleep(ms);};
+  }
+  static bool Transient(WebException error){
+   var http=error as HttpFailure;
+   if(http!=null)return http.Code==408||http.Code==429||(http.Code>=500&&http.Code<=599);
+   switch(error.Status){
+    case WebExceptionStatus.Timeout:case WebExceptionStatus.ConnectFailure:case WebExceptionStatus.NameResolutionFailure:
+    case WebExceptionStatus.ProxyNameResolutionFailure:case WebExceptionStatus.ConnectionClosed:case WebExceptionStatus.KeepAliveFailure:
+    case WebExceptionStatus.ReceiveFailure:case WebExceptionStatus.SendFailure:case WebExceptionStatus.PipelineFailure:return true;
+    default:return false;
+   }
+  }
+  T Retry<T>(int attempts,Func<int,T> run,Func<HttpFailure,bool> recover){
+   for(int i=0;;i++){
+    token.ThrowIfCancellationRequested();
+    try{return run(i);}
+    catch(WebException error){
+     token.ThrowIfCancellationRequested();
+     var http=error as HttpFailure;
+     if(i+1>=attempts||(!Transient(error)&&(http==null||recover==null||!recover(http))))throw;
+     report("连接中断，即将重试（"+(i+2)+"/"+attempts+"）");
+     Delay(600<<i);
+    }
+   }
+  }
+  HttpReply Open(string url,TransferKind kind,long offset){
+   return Response(url,kind,delegate(string hop){token.ThrowIfCancellationRequested();return Send(hop,offset,token);},offset>0);
+  }
+  internal UpdateResponse ReadResponse(string url,int limit,bool redirectOnly){
+   var kind=redirectOnly?TransferKind.Page:(url.StartsWith("https://api.github.com/",StringComparison.Ordinal)?TransferKind.Metadata:TransferKind.Asset);
+   return Retry<UpdateResponse>(3,delegate{
+    using(var response=Open(url,kind,0)){
+     if(redirectOnly)return new UpdateResponse{Url=response.Url,Text=""};
+     using(var memory=new MemoryStream()){
+      Copy(response,memory,limit,response.Length,false);
+      return new UpdateResponse{Url=response.Url,Text=Encoding.UTF8.GetString(memory.ToArray())};
+     }
+    }
+   },null);
+  }
+  internal string Download(ReleaseUpdate release){
+   return UpdateClient.Download(release,delegate(string url,Stream output){
+    long total=release.Size>0?release.Size:-1;
+    string alternate=release.AssetId>0?"https://api.github.com/repos/"+NormalizeSource(release.Source)+"/releases/assets/"+release.AssetId.ToString(CultureInfo.InvariantCulture):null;
+    Retry<bool>(4,delegate(int attempt){
+     long offset=output.Position;
+     bool useApi=alternate!=null&&attempt%2==1;
+     report((offset>0?"继续下载":"开始下载")+(useApi?"（GitHub API）":"（GitHub）"));
+     using(var response=Open(useApi?alternate:url,TransferKind.Asset,offset)){
+      if(response.Status==206){
+       var match=Regex.Match(response.Range??"",@"\Abytes ([0-9]+)-([0-9]+)/([0-9]+)\z",RegexOptions.IgnoreCase);
+       long start,end,size;
+       if(!match.Success||!Int64.TryParse(match.Groups[1].Value,out start)||!Int64.TryParse(match.Groups[2].Value,out end)||
+          !Int64.TryParse(match.Groups[3].Value,out size)||start!=offset||end<start||end!=size-1||size>InstallerLimit||
+          (total>=0&&total!=size)||(response.Length>=0&&response.Length!=size-start))
+        throw new InvalidOperationException("更新服务返回的续传范围与安装包不符。");
+       total=size;
+      }else{
+       if(response.Range!=null||(response.Length>=0&&total>=0&&response.Length!=total))throw new InvalidOperationException("安装包长度与发布信息不符。");
+       if(response.Length>=0)total=response.Length;
+       // A server ignoring Range has returned the whole object. Never append it.
+       if(offset>0){output.SetLength(0);output.Position=0;}
+      }
+      Copy(response,output,InstallerLimit,total,true);
+      return true;
+     }
+    },delegate(HttpFailure failure){
+     if(failure.Code==416&&output.Position>0){output.SetLength(0);output.Position=0;return true;}
+     return alternate!=null&&(failure.Code==403||failure.Code==404);
+    });
+    token.ThrowIfCancellationRequested();report("正在校验安装包…");
+   });
+  }
+  void Copy(HttpReply response,Stream output,long limit,long expected,bool showProgress){
+   if(expected>limit)throw new InvalidOperationException("更新文件超出允许大小。");
+   var buffer=new byte[65536];long next=0;
+   while(true){
+    token.ThrowIfCancellationRequested();int read;
+    try{read=response.Body.Read(buffer,0,buffer.Length);}
+    catch(IOException error){throw new WebException("读取更新中断。",error,WebExceptionStatus.ReceiveFailure,null);}
+    if(read==0)break;
+    long position=output.Position+read;
+    if(position>limit||(expected>=0&&position>expected))throw new InvalidOperationException("更新文件超出允许大小。");
+    output.Write(buffer,0,read);
+    if(showProgress&&(position>=next||position==expected)){
+     report("已下载 "+(expected>0?(100*position/expected)+"% · ":"")+(position/1048576.0).ToString("0.0")+" MB");
+     next=position+256*1024;
+    }
+   }
+   if(expected>=0&&output.Position!=expected)throw new WebException("更新文件传输中断。",WebExceptionStatus.ConnectionClosed);
+  }
+ }
  public static ReleaseUpdate Latest(){return Latest(DefaultSource);}
- public static ReleaseUpdate Latest(string source){return Latest(source,ReadResponse);}
+ public static ReleaseUpdate Latest(string source){return Latest(source,CancellationToken.None,null);}
+ internal static ReleaseUpdate Latest(string source,CancellationToken token,Action<string> report){return Latest(source,new Transfer(token,report).ReadResponse);}
  static ReleaseUpdate Latest(string source,Func<string,int,bool,UpdateResponse> fetch){source=NormalizeSource(source);string repository=RepositoryUrl(source);
   try{return Parse(fetch("https://api.github.com/repos/"+source+"/releases/latest",2*1024*1024,false).Text,source);}catch(WebException){
   // Public releases also work when GitHub's anonymous API quota is exhausted.
@@ -110,10 +242,10 @@ static class UpdateClient {
   if(!Regex.IsMatch(tag,@"\Av[0-9]+\.[0-9]+\.[0-9]+\z"))throw new InvalidOperationException("更新版本号无效。");string name="FzuAttendanceAssistant-Setup-"+tag.Substring(1)+".exe";
   string checksum=fetch(repository+"releases/download/"+tag+"/SHA256SUMS.txt",65536,false).Text;var match=Regex.Match(checksum,@"^([a-fA-F0-9]{64})[ \t]+\*?"+Regex.Escape(name)+@"[ \t]*\r?$",RegexOptions.Multiline);if(!match.Success)throw new InvalidOperationException("缺少安装包校验信息。");return new ReleaseUpdate{Version=new Version(tag.Substring(1)),Name=name,Url=repository+"releases/download/"+tag+"/"+name,Hash=match.Groups[1].Value,Source=source};
  }}
- static void CopyBounded(Stream input,Stream output,long limit){var buffer=new byte[65536];long total=0;int read;while((read=input.Read(buffer,0,buffer.Length))>0){total+=read;if(total>limit)throw new InvalidOperationException("更新文件超出允许大小。");output.Write(buffer,0,read);}}
  static bool Verify(Stream input,string expected){using(var sha=SHA256.Create()){return String.Equals(BitConverter.ToString(sha.ComputeHash(input)).Replace("-",""),expected,StringComparison.OrdinalIgnoreCase);}}
  public static bool Verify(string path,string expected){using(var input=File.OpenRead(path)){return Verify(input,expected);}}
- public static string Download(ReleaseUpdate release){return Download(release,delegate(string url,Stream output){using(var response=Response(url,TransferKind.Asset))CopyBounded(response.Body,output,64*1024*1024);});}
+ public static string Download(ReleaseUpdate release){return Download(release,CancellationToken.None,null);}
+ internal static string Download(ReleaseUpdate release,CancellationToken token,Action<string> report){return new Transfer(token,report).Download(release);}
  static string Download(ReleaseUpdate release,Action<string,Stream> transfer){
   if(release==null||release.Version==null||release.Version.Build<0||release.Version.Revision>0||
      release.Name!="FzuAttendanceAssistant-Setup-"+release.Version.ToString(3)+".exe"||
@@ -232,7 +364,7 @@ static class UpdateClient {
   finally{try{finish();}finally{if(stopped)restore();}}
  }
  public static void Tests(){
-  InstallSafetyTests();RedirectSafetyTests();
+  InstallSafetyTests();RedirectSafetyTests();TransferTests();
   string[] accepted={"Other-Owner/assistant.update","https://github.com/Other-Owner/assistant.update","https://github.com/Other-Owner/assistant.update.git/","  Other-Owner/assistant.update  "};
   foreach(string input in accepted)if(NormalizeSource(input)!="Other-Owner/assistant.update"||NormalizeSource(NormalizeSource(input))!=NormalizeSource(input))throw new Exception("仓库输入规范化或幂等性失败");
   string[] invalid={null,"","owner","owner/repo/extra","owner/repo/","https://example.com/owner/repo","http://github.com/owner/repo","https://user@github.com/owner/repo","https://github.com:443/owner/repo","https://github.com/owner/repo?x=1","https://github.com/owner/repo#x","https://github.com/owner/./repo","https://github.com/owner/%72epo","https://github.com/owner/repo/releases","https://github.com/owner/repo//","https://github.com\\owner\\repo","-owner/repo","owner--name/repo","owner/..","owner/.git","owner/repo name","owner/repo\nname",new string('a',40)+"/repo"};
@@ -272,6 +404,58 @@ static class UpdateClient {
   selectedRelease.Url="https://example.com/installer.exe";rejected=false;try{Download(selectedRelease);}catch(InvalidOperationException){rejected=true;}if(!rejected)throw new Exception("下载入口未重新检查来源");
   string file=Store.FilePath("update-integrity-test.bin");File.WriteAllText(file,"test");try{if(Verify(file,hash))throw new Exception("损坏内容未被拒绝");}finally{File.Delete(file);}
   File.WriteAllText(Store.FilePath("更新检查.txt"),"通过：仓库输入与幂等校验、所选仓库 API 与网页回退、跨仓库资源拒绝、正式版过滤、独占下载路径、安装交接哈希复核及防写锁、Worker 失败恢复、逐跳重定向限制与响应释放。全部使用离线桩，未安装更新。");
+ }
+ static HttpReply Fixture(int status,string data,long length,string range){
+  return new HttpReply{Status=status,Body=new MemoryStream(Encoding.ASCII.GetBytes(data)),Length=length,Range=range};
+ }
+ static void TransferTests(){
+  string name="FzuAttendanceAssistant-Setup-9.8.7.exe",url=Repository+"releases/download/v9.8.7/"+name;
+  string hash="bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+  string json="{\"draft\":false,\"prerelease\":false,\"tag_name\":\"v9.8.7\",\"assets\":[{\"id\":723,\"size\":6,\"name\":\""+name+"\",\"state\":\"uploaded\",\"browser_download_url\":\""+url+"\",\"digest\":\"sha256:"+hash+"\"}]}";
+  var delays=new List<int>();var reports=new List<string>();int calls=0;
+  var transfer=new Transfer(System.Threading.CancellationToken.None,reports.Add){Delay=delays.Add};
+  transfer.Send=delegate{if(++calls==1)throw new WebException("fixture",WebExceptionStatus.Timeout);if(calls==2)return Fixture(503,"",0,null);return Fixture(200,json,json.Length,null);};
+  var release=Latest(DefaultSource,transfer.ReadResponse);
+  if(calls!=3||delays.Count!=2||delays[0]<=0||delays[1]<=delays[0])throw new Exception("元数据请求未限次退避");
+  foreach(bool ignoreRange in new[]{false,true}){
+   calls=0;reports.Clear();
+   transfer.Send=delegate(string request,long offset,System.Threading.CancellationToken token){
+    if(++calls==1){if(request!=url||offset!=0)throw new Exception("初次请求地址错误");return Fixture(200,"abc",6,null);}
+    if(offset!=3)throw new Exception("未从已下载处续传");
+    if(calls==2){if(request!="https://api.github.com/repos/"+DefaultSource+"/releases/assets/723")throw new Exception("未使用同源官方备用附件");return new HttpReply{Status=302,Location="https://release-assets.githubusercontent.com/test?signature=secret"};}
+    return ignoreRange?Fixture(200,"abcdef",6,null):Fixture(206,"def",3,"bytes 3-5/6");
+   };
+   string file=transfer.Download(release);
+   try{if(calls!=3||!Verify(file,hash)||!reports.Exists(s=>s.Contains("100%"))||reports.Exists(s=>s.Contains("secret")))throw new Exception("续传或忽略 Range 重下失败");}
+   finally{ReleaseDownload(file);}
+  }
+  foreach(string range in new[]{null,"bytes 2-4/6","bytes 3-6/7","bytes 3-5/7","bytes 3-5/*","bytes 3-5/67108865"}){
+   calls=0;transfer.Send=delegate{return ++calls==1?Fixture(200,"abc",6,null):Fixture(206,"def",3,range);};
+   bool denied=false;try{transfer.Download(release);}catch(InvalidOperationException){denied=true;}
+   if(!denied||calls!=2)throw new Exception("错误的续传范围未拒绝");
+  }
+  calls=0;transfer.Send=delegate{calls++;return Fixture(503,"",0,null);};
+  bool failed=false;try{transfer.Download(release);}catch(WebException){failed=true;}
+  if(!failed||calls!=4)throw new Exception("安装包请求次数未限制");
+  calls=0;
+  transfer.Send=delegate(string request,long offset,CancellationToken token){
+   if(++calls==1)return Fixture(200,"abc",6,null);
+   if(calls==2&&offset==3)return Fixture(416,"",0,null);
+   if(calls==3&&offset==0&&request==url)return Fixture(200,"abcdef",6,null);
+   throw new Exception("Range 被拒绝时未从零重下");
+  };
+  ReleaseDownload(transfer.Download(release));
+  calls=0;transfer.Send=delegate{calls++;return new HttpReply{Status=302,Location="https://example.org/other"};};
+  bool refused=false;try{transfer.Download(release);}catch(InvalidOperationException){refused=true;}
+  if(!refused||calls!=1)throw new Exception("不安全重定向仍通过备用渠道重试");
+  calls=0;transfer.Send=delegate{calls++;return Fixture(200,"abcdef",InstallerLimit+1,null);};
+  refused=false;try{transfer.Download(release);}catch(InvalidOperationException){refused=true;}
+  if(!refused||calls!=1)throw new Exception("安装包声明长度异常仍被接受或重试");
+  using(var stop=new System.Threading.CancellationTokenSource()){
+   calls=0;transfer=new Transfer(stop.Token,reports.Add){Delay=delegate{stop.Cancel();},Send=delegate{calls++;return Fixture(200,"abc",6,null);}};
+   bool cancelled=false;try{transfer.Download(release);}catch(OperationCanceledException){cancelled=true;}
+   if(!cancelled||calls!=1)throw new Exception("取消后仍然重试");
+  }
  }
  static void InstallSafetyTests(){
   byte[] first=Encoding.UTF8.GetBytes("offline source A"),second=Encoding.UTF8.GetBytes("offline source B");string firstHash,secondHash;

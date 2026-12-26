@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { createHash, webcrypto } from "node:crypto";
+import { sealAccount } from "./delivery.mjs";
 import { html, css, js } from "./admin-ui.mjs";
 
 test("页面只引入同源静态资源，不写入持久存储或解析动态 HTML", () => {
@@ -29,6 +30,7 @@ function mount(reply = () => list, revoke = () => ({ok:true})) {
     showModal() { this.open = true; }
     close() { this.open = false; }
     focus() {}
+    get lastElementChild() { return this.children.at(-1); }
     setAttribute(name, value) { this[name] = value; }
   }
   const ids = new Map(Array.from(html.matchAll(/\bid="([^"]+)"/g), m => [m[1], new Element()]));
@@ -50,8 +52,14 @@ function mount(reply = () => list, revoke = () => ({ok:true})) {
       return { ok:true, status:200, json: async () => result };
     }
   };
-  vm.runInNewContext(js, context);
-  return {el, calls, logouts, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
+  const sealed = [];
+  context.sealAccount = async (recipient,target,payload) => {
+    sealed.push({recipient,target,payload:JSON.parse(JSON.stringify(payload))});
+    if (events.encrypt) return events.encrypt();
+    return {id:queued.id,kid:recipient.kid,envelope:"encrypted",privateField:"must-not-leak"};
+  };
+  vm.runInNewContext(js.replace(sealAccount.toString(),"sealAccount"), context);
+  return {el, calls, sealed, doc:context.document, logouts, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
     expire() { now += 900001; for (const [fn, ms] of [...timers]) if (ms === 900000) fn(); }};
 }
 
@@ -192,7 +200,7 @@ test("重置时管理员认证失效，先保留密钥，关闭即退出", async
 });
 
 test("选择记住时只在登录传管理员密钥，之后用同源 Cookie，退出撤销", async () => {
-  const {el,calls,login,logouts} = mount((path,options) => path.endsWith("/devices") ? list : {ok:true});
+  const {el,calls,login,logouts} = mount(path => path.endsWith("/devices") ? list : {ok:true});
   el("remember").checked = true;
   await login();
   assert.equal(calls[0].path,"/admin/api/session");
@@ -270,7 +278,8 @@ test("备注按纯文本展示，旧计划沿用原序号，匿名 ID 仅在展�
   assert.equal(first.children[0].children[0].textContent,"账号 1");
   assert.equal(second.children[0].children[0].textContent,label);
   assert.match(allText(second),/21:05.*2027-01-01.*跳过/);
-  assert.match(html,/云端同步.*同步账号备注/);
+  assert.doesNotMatch(html,/同步账号备注|id="accountSearch"[^>]+placeholder/);
+  assert.match(html,/for="accountSearch">昵称/);
   assert.doesNotMatch(allText(el("accounts")),/aaaaaa|bbbbbb|尾号/);
   const details = first.children.at(-1);
   details.open = true;
@@ -281,19 +290,24 @@ test("备注按纯文本展示，旧计划沿用原序号，匿名 ID 仅在展�
   assert.doesNotMatch(allText(first),/aaaaaa/);
 });
 
-test("同名备注及与默认账号名重名时独立标识，按备注或 ID 局部搜索不重排序号", async () => {
+test("按实际昵称筛选，重名时保留序号，忽略默认名、匿名 ID 和后四位", async () => {
   const {el,calls} = await openPlan([account, {...account,id:"b".repeat(32),label:"账号 1"},
-    {...account,id:"c".repeat(32),label:"Team甲"}, {...account,id:"d".repeat(32),label:"Team甲"}]);
+    {...account,id:"c".repeat(32),label:"Team甲",suffix:"9X07"}, {...account,id:"d".repeat(32),label:"Team甲"}]);
   const headers = () => el("accounts").children.map(row => row.children[0].children.map(item => item.textContent));
   const search = query => { el("accountSearch").value = query; el("accountSearch").oninput(); };
-  const expected = [["账号 1","无备注"],["账号 1","序号 2"],["Team甲","序号 3"],["Team甲","序号 4"]];
+  const expected = [["账号 1","无昵称"],["账号 1","序号 2"],["Team甲","序号 3"],["Team甲","序号 4"]];
   assert.deepEqual(headers(),expected);
   el("search").value = id;
   el("search").oninput();
   search(" TEAM ");
   assert.deepEqual(headers(),expected.slice(2));
-  search("DDDDDD");
-  assert.deepEqual(headers(),expected.slice(3));
+  assert.match(allText(el("accounts")),/9X07/);
+  search("账号 1");
+  assert.deepEqual(headers(),expected.slice(1,2));
+  for (const keyword of ["DDDDDD","9x07","无昵称","序号"]) {
+    search(keyword);
+    assert.equal(el("accounts").children.length,0);
+  }
   assert.doesNotMatch(allText(el("accounts")),/dddddd/);
   search("不存在的备注");
   assert.equal(el("accounts").children.length,0);
@@ -341,4 +355,415 @@ test("删除结果不确定时保留提示，阻止原地重复提交", async ()
   assert.match(el("actionMessage").textContent,/未能确认/);
   assert.equal(calls.length,3);
   assert.deepEqual(JSON.parse(calls[2].options.body),{stamp:device.stamp,confirm:id});
+});
+
+test("临时计划与每日开启区分展示，未授权日期不显示临时启用", async()=>{
+  const {el}=await openPlan([{...account,enabled:false,scheduledDates:["2027-01-02"],
+    plans:{"2027-01-02":"21:35","2027-01-03":"22:05"}}]);
+  const text=allText(el("accounts"));
+  assert.match(text,/仅指定日期/);
+  assert.match(text,/2027-01-02.*21:35.*当日启用/);
+  assert.doesNotMatch(text,/2027-01-03.*当日启用/);
+});
+
+async function editorPage(save=()=>({ok:true}),canEditTime=true) {
+  const a={...account,label:"2号",plans:{"2026-12-17":"21:05"},scheduledDates:["2026-12-17"]};
+  const detail={device,plan:{enabled:true,accounts:[a]},today:"2026-12-17",awaitingSync:true,canEditTime};
+  const page=mount((path,options)=>path.endsWith("/plan") ? save(options) : path.endsWith(id) ? detail : list);
+  await page.login();
+  await page.el("devices").children[0].children.at(-1).onclick();
+  page.el("accounts").children[0].children.find(e=>e.textContent==="编辑计划").onclick();
+  return page;
+}
+test("旧版电脑只读默认时间，排期仍可用，保存失败后不解锁默认时间",async()=>{
+  const {el}=await editorPage(()=>{throw 400;},false);
+  assert.equal(el("defaultTime").disabled,true);
+  assert.match(el("editContext").textContent,/升级.*同步/);
+  assert.equal(el("batchTime").disabled,false);
+  await el("savePlan").onclick();
+  assert.equal(el("defaultTime").disabled,true);
+  assert.equal(el("mode").disabled,false);
+});
+test("编辑器按北京时间选择多个日期，只保存目标账号，保留今日临时启用",async()=>{
+  const {el,calls}=await editorPage();
+  assert.match(allText(el("syncState")),/待同步/);
+  assert.equal(el("mode").value,"dates");
+  const day=d=>el("calendar").children.find(c=>c["aria-label"]?.startsWith(d));
+  assert.equal(day("2026-12-16").disabled,true);
+  day("2026-12-18").onclick();
+  day("2026-12-19").onclick();
+  el("nextMonth").onclick();
+  day("2027-01-01").onclick();
+  el("batchTime").value="22:08";
+  el("applyTime").onclick();
+  el("prevMonth").onclick();
+  day("2026-12-19").onclick();
+  el("removeDates").onclick();
+  await el("savePlan").onclick();
+  const sent=calls.filter(c=>c.path.endsWith("/plan"));
+  assert.equal(sent.length,1);
+  assert.deepEqual(JSON.parse(sent[0].options.body),{stamp:device.stamp,today:"2026-12-17",accountId:account.id,
+    mode:"dates",time:"21:05",plans:{"2026-12-17":"21:05","2026-12-18":"22:08","2027-01-01":"22:08"},
+    scheduledDates:["2026-12-17","2026-12-18","2027-01-01"]});
+  assert.equal(el("editor").open,false);
+});
+test("未应用的选日与未知回执不能误提交，退出时清空草稿",async()=>{
+  const {el,calls,events}=await editorPage(()=>{throw new Error("lost");});
+  el("calendar").children.find(c=>c["aria-label"]?.startsWith("2026-12-17")).onclick();
+  await el("savePlan").onclick();
+  assert.equal(calls.length,2);
+  el("removeDates").onclick();
+  assert.equal(el("mode").value,"paused");
+  await el("savePlan").onclick();
+  assert.match(el("editorMessage").textContent,/未能确认/);
+  await el("savePlan").onclick();
+  assert.equal(calls.length,3);
+  events.onpagehide();
+  assert.equal(el("editor").open,false);
+  assert.equal(el("calendar").children.length,0);
+  assert.equal(el("editName").textContent,"");
+});
+
+test("每日模式支持跳过与恢复默认，取消草稿无请求",async()=>{
+  const {el,calls,events}=await editorPage();
+  events.confirm = () => true;
+  el("mode").value="daily";
+  el("mode").onchange();
+  const day=()=>el("calendar").children.find(c=>c["aria-label"]?.startsWith("2026-12-19"));
+  day().onclick();
+  el("removeDates").onclick();
+  assert.match(day()["aria-label"],/跳过/);
+  day().onclick();
+  el("resetDates").onclick();
+  assert.match(day()["aria-label"],/21:05/);
+  el("discard").onclick();
+  assert.equal(calls.length,2);
+});
+
+test("混选取消时保留未授权日期原有的跳过与时间，切回每日仍生效",async()=>{
+  const a={...account,scheduledDates:["2026-12-17"],plans:{"2026-12-17":"21:05","2026-12-18":"skip","2026-12-19":"22:15"}};
+  const {el,login,calls}=mount(path=>path.endsWith(id)?{device,plan:{enabled:true,accounts:[a]},today:"2026-12-17"}:
+    path.endsWith("/plan")?{ok:true}:list);
+  await login();
+  await el("devices").children[0].children.at(-1).onclick();
+  el("accounts").children[0].children.find(e=>e.textContent==="编辑计划").onclick();
+  for (const d of [17,18,19]) el("calendar").children.find(c=>c["aria-label"]?.startsWith("2026-12-"+d)).onclick();
+  el("removeDates").onclick();
+  el("mode").value="daily";
+  el("mode").onchange();
+  await el("savePlan").onclick();
+  assert.deepEqual(JSON.parse(calls[2].options.body).plans,{"2026-12-18":"skip","2026-12-19":"22:15"});
+});
+test("保存后读回失败不沿用原设备回执或旧计划，重读成功保留设备备注草稿",async()=>{
+  let reads=0;
+  const {el,login}=mount(path=>{
+    if (path.endsWith("/plan")) return {ok:true};
+    if (!path.endsWith(id)) return list;
+    reads++;
+    if(reads===2) throw new Error("offline");
+    const current={...device,stamp:String(reads),revision:reads,appliedRevision:1};
+    return {device:current,plan:{enabled:true,accounts:[account]},today:"2026-12-17"};
+  });
+  await login();
+  await el("devices").children[0].children.at(-1).onclick();
+  el("note").value="未保存草稿";
+  el("accounts").children[0].children.find(e=>e.textContent==="编辑计划").onclick();
+  await el("savePlan").onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(el("syncState").textContent,/待核实/);
+  assert.equal(el("accounts").children.length,0);
+  await el("refreshPlan").onclick();
+  assert.equal(el("note").value,"未保存草稿");
+  assert.match(el("syncState").textContent,/待设备同步/);
+});
+
+test("提交期间锁定表单，拒绝后允许改正时间并重新提交",async()=>{
+  let reject;
+  const {el}=await editorPage(()=>new Promise((_,fail)=>{reject=fail;}));
+  const saving=el("savePlan").onclick();
+  for (const field of ["mode","defaultTime","batchTime","savePlan"]) assert.equal(el(field).disabled,true);
+  reject(400);
+  await saving;
+  for (const field of ["mode","defaultTime","batchTime","savePlan"]) assert.equal(el(field).disabled,false);
+});
+
+const queued = {id:"c".repeat(32),expiresAt:"2027-01-01T00:00:00Z"};
+const deliveryKey = {n:"Z".repeat(512),e:"AQAB",kid:"d".repeat(64)};
+const detail = {device,deliveryKey,plan:{enabled:true,accounts:[account]},pending:[]};
+const findButton = (el, label) => el.textContent === label ? el : el.children.map(child => findButton(child,label)).find(Boolean);
+async function withDetail(reply = () => detail) {
+  const page = mount((path,opt) => path.endsWith("/devices") ? list : reply(path,opt));
+  await page.login();
+  await findButton(page.el("devices"),"查看详情").onclick();
+  return page;
+}
+function draft(el,label = "小王") {
+  el("addAccount").onclick();
+  el("newLabel").value = label;
+  el("newAccount").value = " user990 ";
+  el("newPassword").value = " demo-password ";
+  el("verified").checked = true;
+}
+
+test("设备状态筛选和关键词共同生效，退出清空筛选，未知版本不推断为已同步", async () => {
+  const {el,login} = mount(() => ({devices:[device,{...device,id:"other",note:"",disabled:true,revision:null}],codes:[]}));
+  await login();
+  el("filterDisabled").onclick();
+  assert.equal(el("devices").children.length,1);
+  assert.match(allText(el("devices")),/other.*未知/);
+  el("search").value = id;
+  el("search").oninput();
+  assert.match(allText(el("devices")),/没有匹配/);
+  el("filterAll").onclick();
+  assert.match(allText(el("devices")),/demo-01/);
+  el("filterActive").onclick();
+  await el("logout").onclick();
+  await login();
+  assert.equal(el("devices").children.length,2);
+});
+
+test("新增只提交密文并拦截重复写入，待接收项可撤销，账号筛选独立",async()=>{
+  let pending = [], stamp = "v1";
+  const {el,calls,events,sealed} = await withDetail((path,opt)=>{
+    if (opt.method==="POST") {
+      pending = path.endsWith("/accounts") ? [queued] : [];
+      stamp = "v2";
+      return {ok:true};
+    }
+    return {...detail,device:{...device,stamp},pending};
+  });
+  events.confirm = () => true;
+  draft(el," 小王 ");
+  assert.equal(el("newTime").value,"21:05");
+  assert.match(el("fingerprint").textContent,/d{16}/);
+  el("verified").checked = false;
+  await el("saveAccount").onclick();
+  assert.equal(sealed.length,0);
+  el("verified").checked = true;
+  const save = el("saveAccount").onclick();
+  assert.equal(el("newAccount").value+el("newPassword").value,"");
+  assert.equal(el("saveAccount").disabled,true);
+  await el("saveAccount").onclick();
+  el("closeDetail").onclick();
+  assert.equal(el("detail").open,true);
+  await save;
+  const posts = () => calls.filter(c=>c.options.method==="POST");
+  assert.equal(posts().length,1);
+  assert.equal(posts()[0].path,"/admin/api/devices/"+id+"/accounts");
+  assert.deepEqual(JSON.parse(posts()[0].options.body),{stamp:"v1",id:queued.id,kid:deliveryKey.kid,envelope:"encrypted"});
+  assert.deepEqual(sealed,[{recipient:deliveryKey,target:id,payload:{label:"小王",account:"user990",password:" demo-password ",time:"21:05"}}]);
+  assert.equal(el("newLabel").value+el("newPassword").value+el("newAccount").value,"");
+  assert.equal(el("detail").open,true);
+  el("accountSearch").value="小王";
+  el("accountSearch").oninput();
+  assert.equal(el("accounts").children.length,0);
+  assert.match(allText(el("queue")),/cccccccc/);
+  assert.doesNotMatch(allText(el("queue")),/小王|user990|demo-password/);
+  const cancel = findButton(el("queue"),"撤销");
+  events.confirm = () => false;
+  await cancel.onclick();
+  assert.equal(posts().length,1);
+  events.confirm = () => true;
+  await cancel.onclick();
+  assert.equal(posts()[1].path,"/admin/api/devices/"+id+"/cancel-account");
+  assert.deepEqual(JSON.parse(posts()[1].options.body),{stamp:"v2",id:queued.id});
+  assert.equal(el("accounts").children.length,0);
+  assert.equal(el("accountSearch").value,"小王");
+  await cancel.onclick();
+  assert.equal(posts().length,2);
+});
+
+test("昵称、登录凭据和北京时间需先校验，拒绝把账号或密码写入昵称",async()=>{
+  const {el,calls,sealed} = await withDetail((_,opt)=>opt.method==="POST" ? {ok:true} : detail);
+  draft(el);
+  for (const [field,value] of [["newLabel"," "],["newLabel","a".repeat(81)],["newLabel","a\n"],["newLabel","12\u202e3"],
+    ["newLabel","12345678"],["newLabel",key],["newLabel","测试user990"],["newLabel","a demo-password b"],
+    ["newAccount"," "],["newAccount","a".repeat(121)],["newPassword",""],["newPassword","a".repeat(257)],["newPassword","abc\r"],["newTime","20:59"],["newTime","23:60"]]) {
+    const before = el(field).value;
+    el(field).value = value;
+    await el("saveAccount").onclick();
+    assert.equal(calls.length,2);
+    assert.ok(el("detailMessage").textContent);
+    el(field).value = before;
+  }
+  el("newTime").value = "23:59";
+  await el("saveAccount").onclick();
+  assert.equal(sealed[0].payload.time,"23:59");
+});
+
+test("非法后四位和待接收项不展示，未初始化、禁用或队列已满时不可新增",async()=>{
+  for (const result of [{...detail,plan:{enabled:true,accounts:[{...account,suffix:"123456"}]}},
+    {...detail,pending:[{...queued,id:"/bad"}]}, {...detail,pending:[{...queued,expiresAt:"invalid"}]}, {...detail,pending:null}]) {
+    const {el} = await withDetail(()=>result);
+    assert.notEqual(el("detail").open,true);
+  }
+  for (const result of [{...detail,deliveryKey:undefined},{...detail,plan:null},{...detail,device:{...device,disabled:true},pending:[queued]},
+    {...detail,pending:Array.from({length:20},(_,i)=>({...queued,id:(i+1).toString(16).padStart(32,"0")}))}]) {
+    const {el,calls} = await withDetail(()=>result);
+    assert.equal(el("detail").open,true);
+    assert.equal(el("addAccount").disabled,true);
+    draft(el);
+    await el("saveAccount").onclick();
+    assert.equal(calls.length,2);
+  }
+});
+
+test("取消关闭保护草稿，保存备注保留新增内容，新增成功保留未保存备注",async()=>{
+  let current = detail;
+  const {el,events} = await withDetail((path,opt)=>{
+    if (path.endsWith("/note")) current = {...detail,device:{...device,note:JSON.parse(opt.body).note}};
+    return opt.method==="POST" ? {ok:true} : current;
+  });
+  events.confirm = () => false;
+  draft(el);
+  el("note").value="修改";
+  el("detail").oncancel({preventDefault(){}});
+  el("delete").onclick();
+  assert.notEqual(el("action").open,true);
+  assert.equal(el("detail").open,true);
+  await el("saveNote").onclick();
+  assert.equal(el("newLabel").value,"小王");
+  el("note").value="再次修改";
+  await el("saveAccount").onclick();
+  assert.equal(el("note").value,"再次修改");
+  events.confirm = () => true;
+  el("closeDetail").onclick();
+  assert.equal(el("detail").open,false);
+  assert.equal(el("note").value,"");
+});
+
+test("冲突、断线或保存后刷新失败均锁定旧版本，刷新保留未确认草稿且不自动重发",async()=>{
+  for (const mode of [409,503,"saved"]) {
+    let reads=0;
+    const {el,calls} = await withDetail((_,opt)=>{
+      if (opt.method==="POST") {
+        if (mode==="saved") return {ok:true};
+        throw mode;
+      }
+      if (++reads===2 && mode==="saved") throw 503;
+      return {...detail,device:{...device,stamp:"v"+reads}};
+    });
+    draft(el);
+    await el("saveAccount").onclick();
+    assert.match(el("detailMessage").textContent,/刷新/);
+    assert.equal(el("addAccount").disabled,true);
+    await el("saveAccount").onclick();
+    await el("refreshPlan").onclick();
+    assert.equal(el("saveAccount").disabled,false);
+    assert.equal(el("newLabel").value,mode==="saved"?"":"小王");
+    assert.equal(calls.filter(c=>c.options.method==="POST").length,1);
+  }
+});
+
+test("账号提交后离开页面或认证过期，迟到响应不会重开详情，输入清空",async()=>{
+  for (const lost of [true,false]) {
+    let done;
+    const {el,events,calls} = await withDetail((_,opt)=>{
+      if(opt.method!=="POST") return detail;
+      if(lost) throw 401;
+      return new Promise(resolve=>{done=resolve;});
+    });
+    draft(el);
+    const save = el("saveAccount").onclick();
+    if(!lost) { await new Promise(resolve=>setImmediate(resolve)); events.onpagehide(); done({ok:true}); }
+    await save;
+    assert.equal(el("detail").open,false);
+    assert.equal(el("panel").hidden,true);
+    assert.equal(el("newLabel").value+el("newPassword").value+el("newAccount").value,"");
+    assert.equal(calls.length,3);
+  }
+});
+
+test("隐藏页面、取消和更换公钥均清理敏感输入，公钥变更后重新核对",async()=>{
+  let current = detail;
+  const {el,doc,events,sealed} = await withDetail(()=>current);
+  events.confirm = () => true;
+  draft(el);
+  el("showPassword").onclick();
+  assert.equal(el("newPassword").type,"text");
+  doc.hidden = true;
+  doc.onvisibilitychange();
+  assert.equal(el("newAccount").value+el("newPassword").value,"");
+  assert.equal(el("newPassword").type,"password");
+  doc.hidden = false;
+  el("cancelAccount").onclick();
+  assert.equal(el("newLabel").value,"");
+  draft(el);
+  current = {...detail,deliveryKey:{...deliveryKey,kid:"e".repeat(64)}};
+  await el("refreshPlan").onclick();
+  assert.equal(el("newPassword").value+el("newAccount").value,"");
+  assert.equal(el("verified").checked,false);
+  await el("saveAccount").onclick();
+  assert.equal(sealed.length,0);
+});
+
+test("接收回执区分成功、重复、失败和未知，不展示额外明文",async()=>{
+  const receipts = ["added","duplicate","rejected","other"].map((result,i)=>({
+    ...queued,result,id:String(i).repeat(32),account:"secret-account",label:"secret-name"
+  }));
+  const {el,events} = await withDetail(()=>({...detail,receipts}));
+  assert.match(allText(el("receipts")),/已添加.*重复未覆盖.*接收失败.*结果未知/);
+  assert.doesNotMatch(allText(el("receipts")),/secret/);
+  events.onpagehide();
+  assert.equal(el("receipts").children.length,0);
+});
+
+test("计划编辑通过关闭或 Escape 退出时，确认放弃修改后才清理",async()=>{
+  const {el,events} = await editorPage();
+  events.confirm = () => false;
+  el("defaultTime").value="22:00";
+  el("defaultTime").onchange();
+  el("editor").oncancel({preventDefault(){}});
+  assert.equal(el("editor").open,true);
+  assert.equal(el("defaultTime").value,"22:00");
+  el("discard").onclick();
+  assert.equal(el("editor").open,true);
+  events.confirm = () => true;
+  el("closeEditor").onclick();
+  assert.equal(el("editor").open,false);
+});
+
+test("加密失败、加密时退出均不会向服务发送账号，失效回调不更新界面",async()=>{
+  for (const logout of [true,false]) {
+    const {el,events,calls} = await withDetail();
+    let done;
+    events.encrypt = () => {
+      if (!logout) throw new Error("demo-password");
+      return new Promise(resolve=>{done=resolve;});
+    };
+    draft(el);
+    const saving=el("saveAccount").onclick();
+    if (logout) {
+      events.onpagehide();
+      done({id:queued.id,kid:deliveryKey.kid,envelope:"sealed"});
+    }
+    await saving;
+    assert.equal(calls.length,2);
+    assert.equal(el("detail").open,!logout);
+    assert.equal(el("newPassword").value+el("newAccount").value,"");
+    assert.doesNotMatch(el("detailMessage").textContent,/demo-password/);
+    if (!logout) assert.match(el("detailMessage").textContent,/未能加密/);
+  }
+});
+
+test("加密发送回执未知时给出本地生成的编号用来核对，不自动重发",async()=>{
+  const {el,calls} = await withDetail((_,opt)=>{
+    if(opt.method==="POST") throw 503;
+    return detail;
+  });
+  draft(el);
+  await el("saveAccount").onclick();
+  assert.match(el("detailMessage").textContent,/cccccccc/);
+  await el("refreshPlan").onclick();
+  assert.match(el("detailMessage").textContent,/cccccccc/);
+  assert.equal(calls.filter(c=>c.options.method==="POST").length,1);
+});
+
+test("跨日时版本一致不等于已应用今天的开关",async()=>{
+  const current={...device,appliedRevision:device.revision};
+  const page=mount(path=>path.endsWith(id)?{device:current,plan:{enabled:true,accounts:[account]},today:"2026-12-17",awaitingSync:true}:{devices:[current],codes:[]});
+  await page.login();
+  assert.match(allText(page.el("devices")),/版本一致/);
+  await page.el("devices").children[0].children.at(-1).onclick();
+  assert.match(allText(page.el("syncState")),/待同步/);
 });

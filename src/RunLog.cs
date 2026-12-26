@@ -12,6 +12,9 @@ internal sealed class RunLog {
   {"CANCELLED","操作已取消"},
   {"PROBE_OK","已读取服务器状态，未发起签到"},
   {"PROBE_CONFIRMED","状态为已签到或处理中，未发起签到"},
+  {"PROBE_TODAY","已查到今天的签到记录，未提交"},
+  {"PROBE_PENDING","查询时服务器仍在处理，未提交"},
+  {"PROBE_EXISTING","查到签到记录，日期未确认为今天，未提交"},
   {"PROBE_ERROR","读取服务器状态时出错"},
   {"NO_SESSION","没有可用的登录状态"},
   {"SESSION_ERROR","登录状态续期未完成"},
@@ -29,7 +32,12 @@ internal sealed class RunLog {
   {"NO_FENCE","未取得可解析的围栏，未提交"},
   {"OUTSIDE","本地未命中可识别的围栏，未提交"},
   {"SUBMIT_FAILED","提交未获得成功确认"},
-  {"ALREADY","原流程判为已签到、处理中或重复"},
+  {"ALREADY","服务器已有签到记录，日期未确认为今天，本次未提交"},
+  {"ALREADY_TODAY","今天已签到，本次未重复提交"},
+  {"PROCESSING","服务器正在处理签到，本次未重复提交"},
+  {"SUBMIT_PENDING","本次已提交，服务器仍在处理"},
+  {"SUBMIT_UNCONFIRMED","提交接口返回成功，复查未确认签到结果"},
+  {"AMBIGUOUS","接口按成功处理，无法确认本次是否新增签到"},
   {"SUBMITTED","提交接口返回成功"},
   {"INCOMPLETE","接口流程尚未完成"},
   {"UNKNOWN","未识别的接口结果"},
@@ -104,7 +112,8 @@ internal sealed class RunLog {
    if(diagnostic!=null) {
     var fields=diagnostic.Split(' ');
     // 检查连接只查询状态，原协议即使读取成功也会返回 success=false。
-    bool reportsSuccess=fields[0]=="SUBMITTED"||fields[0]=="ALREADY"||fields[0]=="SMS_OK";
+    bool reportsSuccess=fields[0]=="SUBMITTED"||fields[0]=="ALREADY"||fields[0]=="SMS_OK"||
+     fields[0]=="ALREADY_TODAY"||fields[0]=="PROCESSING"||fields[0]=="SUBMIT_PENDING"||fields[0]=="AMBIGUOUS"||fields[0]=="SUBMIT_UNCONFIRMED";
     if(reportsSuccess==(code=="RESULT_OK"))code=fields[0];
     var trace=new StringBuilder();
     for(int i=1;i<fields.Length;i++) {
@@ -122,7 +131,8 @@ internal sealed class RunLog {
    string level;
    switch(code){
     case "START": case "SMS_OK": case "PROBE_OK": case "PROBE_CONFIRMED":
-    case "ALREADY": case "SUBMITTED": case "RESULT_OK": case "CANCELLED": level="INFO";break;
+    case "PROBE_TODAY": case "ALREADY_TODAY": case "SUBMITTED": case "RESULT_OK": case "CANCELLED": level="INFO";break;
+    case "PROBE_EXISTING": case "PROBE_PENDING": case "ALREADY": case "PROCESSING": case "SUBMIT_PENDING": case "AMBIGUOUS": case "SUBMIT_UNCONFIRMED":
     case "LOCAL_WINDOW": case "NOT_OPEN": case "ENDED": case "NO_PLAN":
     case "AUTH_REQUIRED": case "NO_SESSION": case "OUTSIDE": case "NO_FENCE":
     case "RESULT_UNKNOWN": case "INCOMPLETE": level="WARN";break;

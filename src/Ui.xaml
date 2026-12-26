@@ -120,6 +120,9 @@
        <CheckBox x:Name="StartupToggle" Content="开机启动" Foreground="#DAE5F6" VerticalContentAlignment="Center" FontSize="13" ToolTip="登录 Windows 后在托盘运行助手"/>
       </Border>
       <Button x:Name="CheckUpdate" Content="检查更新" Background="#243B5A" Foreground="White" BorderBrush="#395474" FontSize="13" Padding="8,8"/>
+      <TextBlock x:Name="UpdateProgress" Visibility="Collapsed" Foreground="#D7E3F1" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0"/>
+      <Button x:Name="CancelUpdate" Visibility="Collapsed" Content="取消更新" FontSize="12" Padding="6,7" Margin="0,6,0,0"/>
+      <Button x:Name="BrowserUpdate" Visibility="Collapsed" Content="浏览器打开发布页" ToolTip="打开已保存仓库的 GitHub 发布页，手动下载前请核对来源和 SHA256" FontSize="12" Padding="6,7" Margin="0,6,0,0"/>
       <Expander Header="设置更新来源" Foreground="#C5D5ED" FontSize="12" Margin="0,10,0,0">
        <StackPanel Margin="0,8,0,0">
         <TextBlock x:Name="CurrentUpdateSource" Foreground="#D7E3F1" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/>
@@ -261,15 +264,91 @@
     </StackPanel></ScrollViewer></DockPanel></TabItem>
     <TabItem x:Name="LogsTab" Header="最近七天日志">
      <Grid>
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-      <DockPanel Margin="0,0,0,6">
-       <Button x:Name="RefreshLogs" Content="刷新" DockPanel.Dock="Right" Padding="12,8" VerticalAlignment="Top"/>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel>
+       <Button x:Name="RefreshLogs" Content="刷新" DockPanel.Dock="Right" Padding="12,6" VerticalAlignment="Top"/>
        <WrapPanel x:Name="LogDates"/>
       </DockPanel>
-      <Border Grid.Row="1" Background="White" BorderBrush="#E1E7EF" BorderThickness="1" CornerRadius="12" Padding="6">
-       <TextBox x:Name="LogsText" VerticalContentAlignment="Top" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                AcceptsReturn="True" FontSize="13" Background="White" BorderThickness="0" AutomationProperties.Name="运行日志内容"/>
+      <DockPanel Grid.Row="1" Margin="0,0,0,8">
+       <Button x:Name="CopyLogs" DockPanel.Dock="Right" Content="复制结果" Padding="10,6" ToolTip="复制选中记录，未选中时复制全部筛选结果。支持 Ctrl+C。"/>
+       <ListBox x:Name="LogLevel" DockPanel.Dock="Left" SelectedIndex="0" Margin="0,0,8,0" BorderThickness="0"
+                FontSize="12" Background="Transparent" AutomationProperties.Name="日志等级">
+        <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
+        <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+        <ListBoxItem Content="全部"/>
+        <ListBoxItem Content="信息" Tag="INFO" ToolTip="INFO"/>
+        <ListBoxItem Content="警告" Tag="WARN" ToolTip="WARN"/>
+        <ListBoxItem Content="错误" Tag="ERROR" ToolTip="ERROR"/>
+        <ListBoxItem Content="其他" Tag="其他" ToolTip="未标注等级的记录"/>
+       </ListBox>
+       <Grid Margin="0,0,8,0">
+        <TextBox x:Name="LogSearch" Background="White" MinHeight="34" Padding="9,5" MaxLength="128" IsUndoEnabled="False" AutomationProperties.Name="搜索日志"/>
+        <TextBlock IsHitTestVisible="False" Margin="12,0" VerticalAlignment="Center" Foreground="#637791" FontSize="13"
+                   Text="搜索编号或内容" TextTrimming="CharacterEllipsis">
+         <TextBlock.Style><Style TargetType="TextBlock">
+          <Setter Property="Visibility" Value="Collapsed"/>
+          <Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=LogSearch}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+         </Style></TextBlock.Style>
+        </TextBlock>
+       </Grid>
+      </DockPanel>
+      <Border Grid.Row="2" Background="White" BorderBrush="#DCE5F0" BorderThickness="1" CornerRadius="10" Padding="5">
+       <Grid>
+        <ListBox x:Name="LogRows" SelectionMode="Extended" FontSize="13" VirtualizingPanel.IsVirtualizing="True"
+                 VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True" AutomationProperties.Name="运行日志内容">
+         <ListBox.Template><ControlTemplate TargetType="ListBox">
+          <ScrollViewer x:Name="LogScroll" CanContentScroll="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+           <ItemsPresenter/>
+          </ScrollViewer>
+         </ControlTemplate></ListBox.Template>
+         <ListBox.ItemContainerStyle>
+          <Style TargetType="ListBoxItem">
+           <Setter Property="AutomationProperties.Name" Value="{Binding Text}"/>
+           <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="Line" Background="White" Padding="9,7" BorderBrush="#EBEFF5" BorderThickness="0,0,0,1"><ContentPresenter/></Border>
+            <ControlTemplate.Triggers>
+             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Line" Property="Background" Value="#F3F7FF"/></Trigger>
+             <Trigger Property="IsSelected" Value="True"><Setter TargetName="Line" Property="Background" Value="#DEECFF"/></Trigger>
+            </ControlTemplate.Triggers>
+           </ControlTemplate></Setter.Value></Setter>
+          </Style>
+         </ListBox.ItemContainerStyle>
+         <ListBox.ItemTemplate><DataTemplate>
+          <Grid>
+           <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="65"/><ColumnDefinition/></Grid.ColumnDefinitions>
+           <TextBlock Text="{Binding Time}" FontFamily="Consolas" Foreground="#60718A" Margin="0,3,0,0"/>
+           <Border x:Name="Badge" Grid.Column="1" CornerRadius="4" VerticalAlignment="Top" Margin="0,0,10,0" Padding="0,2" Background="#EDF1F6">
+            <TextBlock x:Name="Severity" Text="{Binding Level}" HorizontalAlignment="Center" FontSize="12" FontWeight="SemiBold" Foreground="#57697E"/>
+           </Border>
+           <StackPanel Grid.Column="2">
+            <WrapPanel>
+             <TextBlock Text="{Binding Action}" Foreground="#244771" FontWeight="SemiBold"/>
+             <TextBlock Text="{Binding Account}" Margin="10,0,0,0" Foreground="#097363"/>
+             <TextBlock Text="{Binding Operation}" Margin="10,0,0,0" Foreground="#655396"/>
+            </WrapPanel>
+            <TextBlock TextWrapping="Wrap" LineHeight="20" Foreground="#324960"><Run x:Name="Code" Text="{Binding Result,Mode=OneWay}" FontFamily="Consolas" FontWeight="Bold"/> <Run Text="{Binding Detail,Mode=OneWay}"/></TextBlock>
+           </StackPanel>
+          </Grid>
+          <DataTemplate.Triggers>
+           <DataTrigger Binding="{Binding Level}" Value="INFO">
+            <Setter TargetName="Badge" Property="Background" Value="#E3F0FF"/><Setter TargetName="Severity" Property="Foreground" Value="#235BA5"/><Setter TargetName="Code" Property="Foreground" Value="#235BA5"/>
+           </DataTrigger>
+           <DataTrigger Binding="{Binding Level}" Value="WARN">
+            <Setter TargetName="Badge" Property="Background" Value="#FFF1D8"/><Setter TargetName="Severity" Property="Foreground" Value="#905200"/><Setter TargetName="Code" Property="Foreground" Value="#905200"/>
+           </DataTrigger>
+           <DataTrigger Binding="{Binding Level}" Value="ERROR">
+            <Setter TargetName="Badge" Property="Background" Value="#FFE7E8"/><Setter TargetName="Severity" Property="Foreground" Value="#AE2E40"/><Setter TargetName="Code" Property="Foreground" Value="#AE2E40"/>
+           </DataTrigger>
+          </DataTemplate.Triggers>
+         </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock x:Name="LogEmpty" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+       </Grid>
       </Border>
+      <DockPanel Grid.Row="3" Margin="0,7,0,0">
+       <Button x:Name="FollowLogs" DockPanel.Dock="Right" Content="暂停跟随" Padding="10,5" FontSize="13"/>
+       <TextBlock x:Name="LogSummary" VerticalAlignment="Center" Foreground="#526880" FontSize="12" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
      </Grid>
     </TabItem>
     <TabItem x:Name="CloudTab" Header="云端同步">
@@ -300,7 +379,14 @@
           <CheckBox x:Name="CloudEnabled" Content="启用云端同步" FontSize="16" FontWeight="SemiBold" VerticalContentAlignment="Center" Padding="6,0,0,0" Margin="0,0,28,0"/>
           <CheckBox x:Name="ShareLabels" Content="同步账号备注" FontSize="15" VerticalContentAlignment="Center" Padding="6,0,0,0" ToolTip="绑定设备后可开启。更改立即保存，关闭后下次成功同步将清除云端备注。"/>
          </WrapPanel>
-         <TextBlock Text="默认同步匿名计划。开启备注同步后，管理后台和 Agent 也能看到你填写的备注。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+         <TextBlock Text="开启备注同步后，管理后台和 Agent 可按昵称识别账号。" Style="{StaticResource Hint}" Margin="0,5,0,0"/>
+         <StackPanel x:Name="DeliveryOptions" Visibility="Collapsed" Margin="0,7,0,0">
+          <WrapPanel>
+           <CheckBox x:Name="ReceiveAccounts" Content="接收加密账号" VerticalContentAlignment="Center" Padding="6,0,0,0" Margin="0,0,24,0"/>
+           <CheckBox x:Name="ShareSuffix" Content="共享账号后四位" VerticalContentAlignment="Center" Padding="6,0,0,0"/>
+          </WrapPanel>
+          <TextBlock x:Name="DeliveryMessage" Foreground="#2153B0" TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"/>
+         </StackPanel>
          <TextBlock Text="启用后，断网或未确认最新计划时暂缓自动签到，手动签到不受影响。" Style="{StaticResource Hint}" Foreground="#805519"/>
          <StackPanel x:Name="CloudFields">
           <TextBlock Text="HTTPS 服务地址" Style="{StaticResource FieldLabel}" Margin="0,8,0,4"/>

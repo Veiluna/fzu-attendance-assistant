@@ -275,7 +275,7 @@ internal static class Store {
   return true;
  }
  // Commit only scheduling fields and the corresponding sync checkpoint together.
- internal static void SaveCloud(Config config,CloudBinding binding,Config plan){
+ internal static void SaveCloud(Config config,CloudBinding binding,Config plan,Account added=null){
   Enter();try{
    string path=FilePath("settings.json");
    Dictionary<string,object> fields;
@@ -287,19 +287,30 @@ internal static class Store {
     fields=saved.Fields;
    }
    fields["Cloud"]=binding;
+   if(added!=null){
+    if(plan!=null||binding==null||added.Enabled||String.IsNullOrEmpty(added.ApiSecret))throw new InvalidDataException();
+    var rows=new List<object>((object[])fields["Accounts"]){added};
+    fields["Accounts"]=rows;
+    if(config.Accounts.Count==0)fields["SelectedId"]=added.Id;
+   }
    if(plan!=null){
     fields["AutomationEnabled"]=plan.AutomationEnabled;
     var rows=(object[])fields["Accounts"];
     for(int i=0;i<rows.Length;i++){
      var row=(Dictionary<string,object>)rows[i];
-     row["Enabled"]=plan.Accounts[i].Enabled;row["Plans"]=plan.Accounts[i].Plans;
+     row["Enabled"]=plan.Accounts[i].Enabled;row["Plans"]=plan.Accounts[i].Plans;row["Time"]=plan.Accounts[i].Time;
     }
    }
    string payload=Json.Serialize(fields);
    ParseSettings(payload);
    AtomicWrite(path,payload,true);
    bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken||config.Cloud.ProtectedAgent!=binding.ProtectedAgent||config.Cloud.ProtectedEnrollment!=binding.ProtectedEnrollment||config.Cloud.ShareLabels!=binding.ShareLabels||config.Cloud.LabelDigest!=binding.LabelDigest;
+   if(!changedIdentity)changedIdentity=added!=null||config.Cloud.Delivery!=binding.Delivery;
    config.Cloud=binding;
+   if(added!=null){
+    if(config.Accounts.Count==0)config.SelectedId=added.Id;
+    config.Accounts.Add(added);
+   }
    // Do not restore old device credentials or a pre-enrollment schedule on normal backup recovery.
    if(changedIdentity){
     try{AtomicWrite(path+".bak",payload,false);}
@@ -309,6 +320,7 @@ internal static class Store {
     config.AutomationEnabled=plan.AutomationEnabled;
     for(int i=0;i<config.Accounts.Count;i++){
      config.Accounts[i].Enabled=plan.Accounts[i].Enabled;
+     config.Accounts[i].Time=plan.Accounts[i].Time;
      config.Accounts[i].Plans=plan.Accounts[i].Plans;
     }
    }
@@ -527,10 +539,14 @@ internal static class Store {
   if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("会话目录越界。");
   if(Directory.Exists(full)) { PreserveIntent(full,identityHash); Directory.Delete(full,true); }
  }
+ // 维护在 Gate 内串行，查看器无需获取写锁即可识别已完成的原子替换。
+ static volatile int logGeneration;
+ internal static int LogGeneration { get { return logGeneration; } }
  internal static void PruneLog(string path,DateTime now) {
   if(!File.Exists(path)) return; DateTime first=now.Date.AddDays(-6),last=now.Date; var text=new StringBuilder();
   using(var reader=new StreamReader(path,Encoding.UTF8)) { string line; while((line=reader.ReadLine())!=null) { DateTime day; if(line.Length>=11 && line[10]==' ' && TryDay(line.Substring(0,10),out day) && day>=first && day<=last) text.AppendLine(line); } }
   AtomicWrite(path,text.ToString(),false);
+  logGeneration++;
  }
  static bool MaintainHistoryCopies(string directory,DateTime now) {
   DateTime cutoff=now.Date.AddYears(-4); bool ok=true;

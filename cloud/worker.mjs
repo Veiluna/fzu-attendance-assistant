@@ -1,4 +1,5 @@
 import { admin } from "./admin.mjs";
+import { delivery } from "./delivery.mjs";
 
 const MAX_BODY = 128 * 1024;
 const MAX_PLAN = 96 * 1024;
@@ -121,10 +122,11 @@ function normalizeLabels(labels, plan) {
   return normalized;
 }
 
-// 只有云端存储和读取视图允许内嵌 label。设备计划独立校验、比较和计量。
+// 备注和临时启用日期只存在于云端。1.5.2 严格校验设备计划的字段。
 function splitLabels(value) {
   const labels = Object.create(null);
   const accounts = value.accounts.map(({ label, ...account }) => {
+    delete account.scheduledDates;
     if (label !== undefined) labels[account.id] = label;
     return account;
   });
@@ -139,7 +141,47 @@ function withLabels(plan, labels) {
 function normalizeCloud(value, today) {
   const { plan, labels } = splitLabels(value);
   const schedule = normalize(plan, today);
-  return withLabels(schedule, normalizeLabels(labels, schedule));
+  const result = withLabels(schedule, normalizeLabels(labels, schedule));
+  result.accounts.forEach((a,i) => {
+    const dates = value.accounts[i].scheduledDates;
+    if (dates === undefined) return;
+    check(Array.isArray(dates) && new Set(dates).size === dates.length);
+    check(dates.every(d => typeof d === "string" && validDate(d) && validTime(value.accounts[i].plans[d])));
+    a.scheduledDates = dates.slice().sort();
+  });
+  return result;
+}
+
+function checkSize(plan) {
+  // 设备与本机上传工具都有限长，给版本及时间戳留出余量。
+  if (new TextEncoder().encode(JSON.stringify(plan)).length > MAX_BODY - 512) fail(413, "too_large");
+  const reserve = plan.accounts.filter(a => a.enabled && a.scheduledDates).length;
+  if (JSON.stringify(splitLabels(plan).plan).length + reserve > MAX_PLAN) fail(413, "too_large");
+}
+
+// 保留上次下发的开关，直至算出新开关并与版本一起落库。不能先丢掉最后一个过期日期。
+function project(plan, today, confirmLocal = false) {
+  for (const a of plan.accounts) {
+    if (!a.scheduledDates) continue;
+    const dates = a.scheduledDates.filter(d => d >= today && validTime(a.plans[d]));
+    // 1.5.2 不接受在确认本机编辑时同时更改内容。等下一次干净同步再切换开关。
+    // 即便最后一天已移除，也保留空数组标志，避免临时开启被误认作每日开启。
+    if (!confirmLocal) a.enabled = dates.includes(today);
+    if (dates.length || (confirmLocal && a.enabled)) a.scheduledDates = dates;
+    else delete a.scheduledDates;
+  }
+  return plan;
+}
+
+function mergeDevice(local, labels, cloud) {
+  const next = withLabels(local, labels);
+  const old = new Map(cloud?.accounts.map(a => [a.id.toLowerCase(), a]));
+  for (const a of next.accounts) {
+    const prior = old.get(a.id.toLowerCase());
+    // 用户直接改动账号开关时，以人工选择为准。改备注、默认时间等操作保留日期授权。
+    if (prior?.scheduledDates && prior.enabled === a.enabled) a.scheduledDates = prior.scheduledDates;
+  }
+  return next;
 }
 
 function hexKey(value) {
@@ -210,14 +252,23 @@ async function credentials(request, db, id, action) {
 }
 
 // 以设备、角色和令牌摘要同时限定读写，避免令牌轮换后旧请求继续修改。
-function storage(db, id, digest, device) {
+function storage(db, id, digest, device, timeEdit) {
   const where = (device ? "id = ? AND device_hash = ?" : "id = ? AND agent_hash = ?") + active;
+  const capability = device ? ",(SELECT time_edit FROM device_delivery WHERE device_id=devices.id) AS time_edit" : "";
   return {
     async load() {
-      const row = await db.prepare("SELECT revision, applied_revision, last_seen, plan FROM devices WHERE " + where)
+      const row = await db.prepare("SELECT revision, applied_revision, last_seen, plan" + capability + " FROM devices WHERE " + where)
         .bind(id, digest).first();
       if (!row) fail(401, "unauthorized");
       return row;
+    },
+    async reportTimeEdit(row) {
+      if (row.time_edit === timeEdit) return;
+      // 只在能力变化时让旧管理页失效。降级、换钥及禁用时同样校验设备身份。
+      const saved = await db.prepare("UPDATE device_delivery SET time_edit=? WHERE device_id=? AND time_edit<>?" +
+        " AND EXISTS (SELECT 1 FROM devices WHERE " + where + " AND revision=?) RETURNING device_id")
+        .bind(timeEdit,id,timeEdit,id,digest,row.revision).first();
+      if (!saved) fail(503,"retry_sync");
     },
     async update(revision, columns, ...args) {
       return db.prepare("UPDATE devices SET " + columns + " WHERE " + where +
@@ -227,12 +278,52 @@ function storage(db, id, digest, device) {
   };
 }
 
-function storedPlan(row, today) {
+function storedPlan(row, today, state = {}) {
   try {
-    return normalizeCloud(JSON.parse(row.plan), today);
+    const raw = JSON.parse(row.plan);
+    // 只保留设备编辑待确认的标记，不进入设备协议或 Agent 回执。
+    if (Object.hasOwn(raw, "confirmEdit")) {
+      check(raw.confirmEdit === true);
+      state.confirmEdit = true;
+      delete raw.confirmEdit;
+    }
+    return normalizeCloud(raw, today);
   } catch {
     fail(503, "unavailable");
   }
+}
+
+function displayPlan(row, today) {
+  const state = {};
+  const plan = storedPlan(row, today, state);
+  const old = plan.accounts.map(a => a.enabled);
+  project(plan,today);
+  return {plan, awaitingSync:!!state.confirmEdit || plan.accounts.some((a,i) => a.enabled !== old[i]),
+    confirming:!!state.confirmEdit};
+}
+
+// 后台只允许替换一个账号的排期。备注、身份、总开关及其他账号均来自云端。
+function editAccount(row, today, body) {
+  const state = {};
+  const plan = storedPlan(row,today,state);
+  if (state.confirmEdit) fail(409,"refresh_required");
+  const before = JSON.stringify(plan);
+  const target = plan.accounts.find(a => a.id === body.accountId);
+  if (!target) fail(409,"refresh_required");
+  const {mode,time,plans,scheduledDates} = body;
+  check(["daily","dates","paused"].includes(mode) && validTime(time));
+  if (time !== target.time && row.time_edit !== 1) fail(409,"refresh_required");
+  check(record(plans) && Object.keys(plans).every(d => validDate(d) && d >= today));
+  check(Array.isArray(scheduledDates) && (mode === "dates") === (scheduledDates.length > 0));
+  target.enabled = mode === "daily";
+  target.time = time;
+  target.plans = plans;
+  if (mode === "dates") target.scheduledDates = scheduledDates;
+  else delete target.scheduledDates;
+  const updated = project(normalizeCloud(plan,today), today);
+  checkSize(updated);
+  const text = JSON.stringify(updated);
+  return {text, changed:before !== text};
 }
 
 async function sync(store, row, body, today, seen) {
@@ -248,10 +339,12 @@ async function sync(store, row, body, today, seen) {
 
   // 读写之间可能有 Agent 提交或设备重试。条件写落空后基于最新值重新判断。
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (beijingDay(Date.now()) !== today) fail(503, "retry_sync");
     const current = row.revision;
     // 重置后的空行只能由明确发起首次绑定的设备初始化，重试时也要重新判断。
     if (current === 0 && revision !== 0) return conflict(current);
-    const cloud = current ? storedPlan(row, today) : null;
+    const state = {};
+    const cloud = current ? storedPlan(row, today, state) : null;
     const previous = cloud ? splitLabels(cloud) : { plan: null, labels: {} };
     const equal = current > 0 && JSON.stringify(previous.plan) === encoded;
     const mismatch = current > 0 && (revision > current ||
@@ -260,39 +353,58 @@ async function sync(store, row, body, today, seen) {
     // 改名使旧 If-Match 失效。过期请求只拉取计划，设备会在下次同步带上最新备注。
     const renamed = equal && hasLabels && (body.labelsDirty === true || local.accounts.some(a => labels[a.id] !== previous.labels[a.id]));
     const publish = current === 0 || (revision === current && (dirty || renamed));
-    const next = publish ? current + 1 : current;
-    const plan = publish ? local : previous.plan;
-    const text = JSON.stringify(publish ? withLabels(local, labels ?? previous.labels) : cloud);
+    const candidate = publish ? mergeDevice(local, labels ?? previous.labels, cloud) : cloud;
+    // 迟到的旧轮询不能越过编辑确认，也不能把过期的开启状态发给设备。
+    // 普通 Agent 写入不设置此标记，离线跨日后第一轮即按今天计算。
+    if (state.confirmEdit && mismatch) return conflict(current);
+    if (state.confirmEdit && revision < current && !dirty) fail(503,"retry_sync");
+    const confirm = dirty && (publish || equal);
+    const projected = project(candidate, today, confirm);
+    checkSize(projected);
+    const plan = splitLabels(projected).plan;
+    const changed = JSON.stringify(previous.plan) !== JSON.stringify(plan);
+    const next = publish || changed ? current + 1 : current;
+    const awaiting = confirm &&
+      projected.accounts.some(a => a.scheduledDates && a.enabled !== a.scheduledDates.includes(today));
+    const text = JSON.stringify(awaiting ? {...projected,confirmEdit:true} : projected);
     // 只有设备主动回报同版本、同内容时才确认。返回新计划不表示设备已应用。
     const ack = revision === current && equal ? current : 0;
     const heartbeat = "last_seen = MAX(COALESCE(last_seen, ''), ?), applied_revision = MAX(applied_revision, ?)";
-    const saved = !publish && row.plan === text
+    await store.reportTimeEdit(row);
+    const saved = next === current && row.plan === text
       ? await store.update(current, heartbeat, seen, ack)
       : await store.update(current, heartbeat + ", revision = ?, plan = ?", seen, ack, next, text);
-    if (saved) return mismatch ? conflict(current) : reply({ revision: next, plan });
+    if (saved) return mismatch ? conflict(next) : reply({ revision: next, plan });
     row = await store.load();
   }
   return conflict(row.revision);
 }
 
-function view(row, plan) {
+function view(row, plan, awaitingSync = false) {
   return reply({
     revision: row.revision, appliedRevision: row.applied_revision, lastSeen: row.last_seen, plan,
+    ...(awaitingSync ? {awaitingSync:true} : {}),
   }, 200, { ETag: '"' + row.revision + '"' });
 }
 
 async function agent(request, store, row, accountId, day, today) {
   if (row.revision === 0) fail(404, "not_initialized");
-  const plan = storedPlan(row, today);
-  if (request.method === "GET") return view(row, plan);
+  const state = {};
+  const plan = storedPlan(row, today, state);
+  if (request.method === "GET") {
+    const old = plan.accounts.map(a => a.enabled);
+    project(plan,today);
+    return view(row,plan,!!state.confirmEdit || plan.accounts.some((a,i) => a.enabled !== old[i]));
+  }
   const match = request.headers.get("If-Match");
   if (match === null) fail(428, "if_match_required");
   check(/^"[1-9]\d*"$/.test(match));
-  if (match !== '"' + row.revision + '"') return conflict(row.revision);
+  if (state.confirmEdit || match !== '"' + row.revision + '"') return conflict(row.revision);
 
   const target = accountId ? plan.accounts.find(a => a.id === accountId) : plan;
   if (!target) fail(404, "not_found");
   const before = JSON.stringify(plan);
+  project(plan, today);
   if (day) {
     check(validDate(day) && day >= today);
     if (request.method === "DELETE") {
@@ -304,9 +416,14 @@ async function agent(request, store, row, accountId, day, today) {
         fields(body, "skip");
         target.plans[day] = "skip";
       } else {
-        fields(body, "time");
+        const activate = body?.activate === true;
+        fields(body, "time", ...(activate ? ["activate"] : []));
         check(validTime(body.time));
         target.plans[day] = body.time;
+        if (activate && (!target.enabled || target.scheduledDates)) {
+          target.scheduledDates ??= [];
+          if (!target.scheduledDates.includes(day)) target.scheduledDates.push(day);
+        }
       }
     }
   } else {
@@ -314,10 +431,13 @@ async function agent(request, store, row, accountId, day, today) {
     fields(body, "enabled");
     check(typeof body.enabled === "boolean");
     target.enabled = body.enabled;
+    if (accountId) delete target.scheduledDates;
   }
-  const updated = normalizeCloud(plan, today);
+  const updated = normalizeCloud(project(plan, today), today);
+  checkSize(updated);
   const text = JSON.stringify(updated);
   // 幂等请求仍须检查版本和令牌。用同一条语句取回写入时的回执，避免返回过时的状态。
+  if (beijingDay(Date.now()) !== today) fail(503, "retry_plan");
   const saved = text === before
     ? await store.update(row.revision, "revision = revision")
     : await store.update(row.revision, "revision = revision + 1, plan = ?", text);
@@ -327,30 +447,37 @@ async function agent(request, store, row, accountId, day, today) {
   return conflict(latest.revision);
 }
 
+function beijingDay(now) {
+  return new Date(now + 8 * 3600000).toISOString().slice(0, 10);
+}
+
 async function handle(request, env) {
   const db = env.DB;
   const url = new URL(request.url);
   if (url.protocol !== "https:" || url.search) fail();
   if (url.pathname === "/admin" || url.pathname.startsWith("/admin/"))
-    return admin(request, url, env, {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, storedPlan});
+    return admin(request, url, env, {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, displayPlan, editAccount, beijingDay});
   if (url.pathname === "/health" && request.method === "GET") {
     await db.prepare("SELECT 1 FROM devices LIMIT 1").first();
     return reply({ ok: true });
   }
+  const inbox = /^\/v1\/devices\/([a-z0-9-]{1,48})\/delivery$/.exec(url.pathname);
+  if (inbox) return delivery(request,db,inbox[1],{reply,fail,check,fields,readJson,bearerHash,tokenHash});
   const route = ROUTE.exec(url.pathname);
   if (!route) fail(404, "not_found");
   const [, id, action, accountId, , day] = route;
   if (action === "register" || action === "verify" || action === "rotate")
     return credentials(request, db, id, action);
   const device = action === "sync";
-  const store = storage(db, id, await bearerHash(request), device);
+  const store = storage(db, id, await bearerHash(request), device, Number(request.headers.get("X-Fzu-Plan-Time") === "1"));
   const row = await store.load();
   const method = device ? "POST" : action === "plan" ? "GET" : "PUT";
   if (request.method !== method && !(day && request.method === "DELETE"))
     fail(405, "method_not_allowed");
+  const body = device ? await readJson(request) : null;
   const now = Date.now();
-  const today = new Date(now + 8 * 3600000).toISOString().slice(0, 10);
-  if (device) return sync(store, row, await readJson(request), today, new Date(now).toISOString());
+  const today = beijingDay(now);
+  if (device) return sync(store, row, body, today, new Date(now).toISOString());
   return agent(request, store, row, accountId, day, today);
 }
 

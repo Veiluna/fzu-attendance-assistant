@@ -7,6 +7,7 @@ $fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.E
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $fzuRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $fzuRoot $_.Include })
 $fzuSources += @('AccountStoreTests.cs','SchedulerTests.cs','AgentTests.cs','CloudTests.cs','DeviceManagerTests.cs','DeviceWindowTests.cs','DashboardTests.cs','OfflineTests.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$fzuSources += Join-Path $PSScriptRoot 'DeliveryTests.cs'
 $fzuOutput = Join-Path $fzuRoot 'dist\offline'
 New-Item -ItemType Directory -Path $fzuOutput -Force | Out-Null
 $fzuTestExe = Join-Path $fzuOutput 'OfflineTests.exe'

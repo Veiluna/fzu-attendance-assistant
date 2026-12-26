@@ -11,8 +11,8 @@ const root=path.dirname(bridge);
 // 使用 Git blob ID 校验实际发货的 JS，离线构建也可以在没有 .git 的目录中执行。
 const upstreamBlobs = {
  // 桌面 1.5.5 增加手动验证码登录，见 SmsLoginTests.cjs。
- // 1.5.7 只增加可选的诊断输出。签到核心的上游校验值保持不变。
- 'bridge.js': '57154d38d3833eb93a05035d09434a636a6316b3',
+ // 1.6.0 仅向桥接层透传既有结果，下面同时比对去掉这几个观察字段后的上游基线。
+ 'bridge.js': 'dd1216385baf4cbfcf63ee676da04365639aa94d',
  'index.js': '94496a9a552c2c4a13d325afee8a569b46268d77',
  'lib/api.js': 'fe1c89fef29171046e9b85c5cb6f3442aa4d1358',
  'lib/auth-chain.js': 'bf02a5eb50f10f52bc5b649c0321eb3b668538fc',
@@ -24,7 +24,13 @@ const upstreamBlobs = {
  'lib/util.js': '48cc1c11e3f77e9bb4a3438a8a566ff520ab0a4b'
 };
 for (const [name, expected] of Object.entries(upstreamBlobs)) {
- const bytes = fs.readFileSync(path.join(root, name));
+ let bytes = fs.readFileSync(path.join(root, name));
+ if (name === 'index.js') {
+  assert.equal(crypto.createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex'),'57b658223f465737c3d14bbe13edf3460a4f0115');
+  bytes = Buffer.from(bytes.toString().replace(', seen: data.statusData.status, created: data.statusData.createTime','')
+   .replace('      let verified;\n','').replace('        verified = v.statusData?.status;\n','')
+   .replace("return { kind: 'success', verified };","return { kind: 'success' };"));
+ }
  const actual = crypto.createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
  assert.equal(actual, expected, name + ' 与上游基线不一致');
 }
@@ -66,7 +72,7 @@ function invoke(scenario,options={},asyncMode=false) {
   await resolveApi(cfg,store,options.interactive);
   if(scenario==='auth-retry')return {kind:'retry',auth:true,msg:'secret password'};
   const initial=await api.init();
-  if(['SUCCESS','PROCESSING'].includes(initial.statusData.status))return {kind:'success',already:true};
+  if(['SUCCESS','PROCESSING'].includes(initial.statusData.status))return {kind:'success',already:true,seen:initial.statusData.status,created:initial.statusData.createTime};
   if(['no-plan','not-open','window-ended','fence-error'].includes(scenario))return {kind:scenario};
   if(scenario==='no-fence')return {kind:'retry',msg:'服务端未下发签到围栏（可能未到开窗时间）'};
   if(scenario==='unknown-result')return {kind:'unexpected'};
@@ -77,8 +83,10 @@ function invoke(scenario,options={},asyncMode=false) {
   if(scenario==='throw-submit')throw new Error('secret password');
   if(scenario==='retry-submit')return {kind:'retry',msg:'签到提交失败: secret password'};
   if(scenario==='crossed-during-run')Date.now=()=>midnight;
-  await api.init();
-  return {kind:'success'};
+  if(scenario==='duplicate')return {kind:'success',already:true};
+  if(scenario==='no-verify')return {kind:'success'};
+  const verified=await api.init();
+  return {kind:'success',verified:scenario==='verify-failed'?undefined:verified.statusData.status};
  }
  require.cache[path.join(root,'index.js')]={exports:{resolveApi,runOnce}};
  require.cache[path.join(root,'lib/store.js')]={exports:{Store:class{constructor(dir,account){fs.appendFileSync(${JSON.stringify(path.join(dataDir,'caches'))},JSON.stringify({dir,account})+'\\n');}}}};
@@ -108,7 +116,9 @@ function invoke(scenario,options={},asyncMode=false) {
  if(!options.dry) {
   const codes={'no-plan':'NO_PLAN','not-open':'NOT_OPEN','window-ended':'ENDED','fence-error':'OUTSIDE',
    'no-fence':'NO_FENCE','retry-submit':'SUBMIT_FAILED','auth-retry':'AUTH_REQUIRED','auth-error':'AUTH_ERROR',
-   'today':'ALREADY','submitted':'SUBMITTED','unknown-result':'UNKNOWN'};
+   'today':'ALREADY_TODAY','pending':'PROCESSING','missing-date':'ALREADY','yesterday':'ALREADY','duplicate':'AMBIGUOUS',
+   'accepted':'SUBMIT_PENDING','submitted':'SUBMITTED','unknown-result':'UNKNOWN',
+   'crossed-during-run':'SUBMIT_UNCONFIRMED','verify-failed':'SUBMIT_UNCONFIRMED'};
   if(codes[scenario])assert.ok(actual.stderr.startsWith('FZU1 '+codes[scenario]+' '),scenario+' '+actual.stderr);
   if(scenario==='submitted')assert.match(actual.stderr,/geo=MISS submit=200/);
  } else assert.match(actual.stderr,scenario==='auth-error'?/^FZU1 AUTH_ERROR /:/^FZU1 PROBE/);
@@ -134,17 +144,22 @@ async function terminate(child) {const exited=new Promise(resolve=>child.once('e
 (async()=>{try {
  const noSubmit=['auth','run','auth','status'];
  const submitted=[...noSubmit,'submit','status'];
- const success={success:true,message:'原项目接口流程返回签到成功。'};
+ const success={success:true,message:'本次提交签到成功。'};
+ const processing={success:true,message:'服务器正在处理签到，本次未重复提交。'};
+ const unknownDate={success:true,message:'服务器已有签到记录，日期未确认为今天。本次未提交。'};
  const failed={success:false,message:'接口尚未完成签到，请检查服务器时段、位置与登录状态。'};
  const authFailed={success:false,message:'接口登录或请求失败。请检查账号、密码、网络，必要时点击检查连接完成短信验证。'};
  const probe={success:false,message:'接口连接成功，已读取服务器签到状态。'};
- const probeWithStatus={success:false,message:'接口连接成功，服务器返回已签到或处理中。'};
- for(const scenario of ['today','yesterday','pending','missing-date']) {
-  assert.deepEqual(expectCalls(scenario,{},noSubmit),[success],scenario+' 沿用上游已签到语义');
+ for(const [scenario,result] of Object.entries({today:{success:true,message:'今天已签到，本次未重复提交。'},pending:processing,yesterday:unknownDate,'missing-date':unknownDate})) {
+  assert.deepEqual(expectCalls(scenario,{},noSubmit),[result],scenario+' 沿用上游已签到语义');
+  assert.deepEqual(expectCalls(scenario,{dry:true},['auth','status']),[{success:false,message:'连接正常。'+result.message}]);
  }
- for(const scenario of ['submitted','accepted','crossed-during-run']) {
-  assert.deepEqual(expectCalls(scenario,{},submitted),[success],scenario+' 沿用上游提交结果和内部复查');
- }
+ assert.deepEqual(expectCalls('duplicate',{},[...noSubmit,'submit']),[{success:true,message:'接口按成功处理，无法确认本次是否新增签到。'}]);
+ assert.deepEqual(expectCalls('accepted',{},submitted),[{success:true,message:'本次签到已提交，服务器仍在处理。'}]);
+ assert.deepEqual(expectCalls('submitted',{},submitted),[success]);
+ assert.deepEqual(expectCalls('no-verify',{},[...noSubmit,'submit']),[{success:true,message:'本次提交接口返回成功。'}]);
+ for(const scenario of ['crossed-during-run','verify-failed'])
+  assert.deepEqual(expectCalls(scenario,{},submitted),[{success:true,message:'提交接口返回成功，复查未确认签到结果。'}]);
  for(const scenario of ['no-plan','window-ended','fence-error','no-fence','unknown-result']) {
   assert.deepEqual(expectCalls(scenario,{},noSubmit),[failed],scenario);
  }
@@ -154,9 +169,6 @@ async function terminate(child) {const exited=new Promise(resolve=>child.once('e
  assert.deepEqual(expectCalls('retry-submit',{},[...noSubmit,'submit']),[failed]);
  assert.deepEqual(expectCalls('throw-submit',{},[...noSubmit,'submit']),[authFailed]);
  assert.deepEqual(expectCalls('dry',{dry:true},['auth','status']),[probe]);
- for(const scenario of ['today','pending','missing-date']) {
-  assert.deepEqual(expectCalls(scenario,{dry:true},['auth','status']),[probeWithStatus]);
- }
  assert.deepEqual(expectCalls('auth-error',{dry:true},['auth']),[authFailed]);
  assert.deepEqual(expectCalls('sms',{dry:true},['auth','status']),[probe],'后台检查不请求短信');
  const sms=expectCalls('sms',{dry:true,interactive:true},['auth','status']);

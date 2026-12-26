@@ -134,6 +134,16 @@ static class DashboardTests {
    tabs.SelectedIndex=3;
    view.LoadCloud(true,"https://sync.example.test","school-pc",true,true);
    var share=view.Find<CheckBox>("ShareLabels");
+   var receive=view.Find<CheckBox>("ReceiveAccounts");var suffix=view.Find<CheckBox>("ShareSuffix");
+   Require(receive!=null&&suffix!=null&&receive.IsChecked==false&&suffix.IsChecked==false,"接收账号和共享尾号独立默认关闭");
+   int grants=0;
+   view.SaveDelivery=(r,s)=>{grants++;return System.Threading.Tasks.Task.FromResult(true);};
+   view.Ask=delegate{return MessageBoxResult.No;};
+   receive.IsChecked=true;receive.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Require(grants==0&&!receive.IsChecked.Value&&!suffix.IsChecked.Value,"不确认则两项均不授权");
+   view.Ask=delegate{return MessageBoxResult.Yes;};
+   suffix.IsChecked=true;suffix.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Require(grants==1,"点选尾号单独确认");
    int updates=0;
    view.SaveLabelSharing=on=>{updates++;return true;};
    Require(share.IsEnabled&&share.IsChecked==false,"双钥绑定后可单独授权同步备注，默认关闭");
@@ -271,10 +281,34 @@ static class DashboardTests {
   flow.Install=delegate(string path,string hash){installs++;installedPath=path;installedHash=hash;};
   view.UpdateSourceChanged=flow.SourceChanged;System.Threading.Tasks.Task first=null;
   view.UpdateRequested=delegate{var request=flow.Check(false);if(first==null)first=request;};
-  Click(view,"CheckUpdate");Require(updating&&sources.Count==1&&sources[0]==UpdateClient.DefaultSource,"实际页面按钮开始A来源下载");
+  Click(view,"CheckUpdate");Require(!updating&&downloads==1&&sources.Count==1&&sources[0]==UpdateClient.DefaultSource,"实际页面按钮开始A来源下载且不锁定签到");
   view.Find<TextBox>("UpdateSourceInput").Text="other/project";Click(view,"SaveUpdateSource");Click(view,"CheckUpdate");
   pending.SetResult("source-a.exe");first.GetAwaiter().GetResult();
   Require(sources.Count==2&&sources[1]=="other/project"&&installs==1,"A下载期间保存B并点击页面按钮，应像托盘一样排队请求B仓库");Require(installedPath=="source-b.exe"&&installedHash==new string('b',64),"页面跨源排队只交接B安装包与B预期哈希");
+  var manual=new System.Threading.Tasks.TaskCompletionSource<string>();int interrupted=0;
+  flow.Interrupt=delegate{Require(updating,"只有安装交接阶段才锁定签到");interrupted++;return System.Threading.Tasks.Task.FromResult(true);};
+  flow.Controls=view.UpdateControls;view.CancelUpdateRequested=flow.Cancel;
+  var background=new System.Threading.Tasks.TaskCompletionSource<ReleaseUpdate>();var latest=flow.Latest;
+  flow.Latest=delegate{return background.Task;};
+  var startup=flow.Check(true);flow.Check(false).GetAwaiter().GetResult();
+  Require(view.Find<Button>("CancelUpdate").Visibility==Visibility.Visible&&!view.Find<Button>("CheckUpdate").IsEnabled,"手动检查接管正在运行的自动检查并允许取消");
+  Click(view,"CancelUpdate");background.SetResult(FakeRelease());startup.GetAwaiter().GetResult();flow.Latest=latest;
+  Require(installs==1&&downloads==2&&view.Find<Button>("CheckUpdate").IsEnabled,"取消后忽略晚到的版本信息并恢复检查入口");
+  flow.Download=delegate{return manual.Task;};
+  first=null;Click(view,"CheckUpdate");
+  Require(view.Find<Button>("CancelUpdate").Visibility==Visibility.Visible&&!updating,"下载可取消且不锁定签到");
+  Click(view,"CancelUpdate");manual.SetResult("cancelled.exe");first.GetAwaiter().GetResult();
+  Require(interrupted==0&&installs==1&&view.Find<Button>("CancelUpdate").Visibility==Visibility.Collapsed,"下载取消后晚到的结果不可安装");
+  flow.Download=delegate{throw new System.Net.WebException("secret");};
+  first=null;Click(view,"CheckUpdate");first.GetAwaiter().GetResult();
+  Require(view.Find<Button>("BrowserUpdate").Visibility==Visibility.Visible&&view.Find<Button>("CheckUpdate").IsEnabled,"更新失败允许重试或使用浏览器");
+  flow.Download=delegate{return System.Threading.Tasks.Task.FromResult("retry.exe");};flow.Busy=delegate{return true;};
+  first=null;Click(view,"CheckUpdate");
+  Require(!first.IsCompleted&&!updating&&interrupted==0,"校验后等待签到完成，保留取消入口");
+  Click(view,"CancelUpdate");first.GetAwaiter().GetResult();
+  Require(interrupted==0&&installs==1&&view.Find<Button>("BrowserUpdate").Visibility==Visibility.Collapsed,"等待期间取消不打断签到");
+  flow.Busy=delegate{return false;};first=null;Click(view,"CheckUpdate");first.GetAwaiter().GetResult();
+  Require(installs==2&&interrupted==1&&!updating,"从失败或取消中恢复后可正常交接");
   view.Close();
  }
  static void RunCore(){
@@ -321,12 +355,116 @@ static class DashboardTests {
   var savedCulture=System.Threading.Thread.CurrentThread.CurrentCulture;try{
    System.Threading.Thread.CurrentThread.CurrentCulture=new System.Globalization.CultureInfo("th-TH");
    view.ReadHistory=delegate{return new Dictionary<string,string>{{"2026-12-07","success"}};};view.RefreshCalendar();Require(view.Find<TextBlock>("TodayState").Text.Contains("成功"),"非公历区域月历按公历键读取");Require(view.Find<Button>("YearPicker").Content.ToString()=="2026年","月份选择采用公历");
-   var lines=Enumerable.Range(0,4005).Select(i=>"2026-12-07 22:00:00 event-"+i.ToString("D4")).ToArray();System.IO.File.WriteAllLines(Store.FilePath("运行日志.txt"),lines);Click(view,"RefreshLogs");string log=view.Find<TextBox>("LogsText").Text;Require(!log.Contains("event-0004")&&log.Contains("event-4004")&&log.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==4000,"日志显示最新4000条");
+   LiveLogs();
    Store.Clock=delegate{return new DateTime(2026,12,8,0,0,1);};view.RefreshCalendar();Require((string)((Button)view.Find<WrapPanel>("LogDates").Children[0]).Tag=="2026-12-08"&&view.Find<WrapPanel>("LogDates").Children.Count==7,"跨日刷新七日日志日期");
    Store.Clock=delegate{return new DateTime(2026,12,9,0,0,1);};Click(view,"RefreshLogs");Require((string)((Button)view.Find<WrapPanel>("LogDates").Children[0]).Tag=="2026-12-09","手动刷新更新七日日期");
   }finally{System.Threading.Thread.CurrentThread.CurrentCulture=savedCulture;}
   ConfirmationRaces();
   Require(writes>=3,"应持久化账号编辑和选择");view.IsBusy=delegate{return false;};view.Ask=delegate{return MessageBoxResult.No;};view.PrepareExit();view.Close();
+ }
+ static void WaitForLogs(Dashboard view,Func<bool> ready,string message){
+  var watch=System.Diagnostics.Stopwatch.StartNew();
+  do {
+   view.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,new Action(delegate{}));
+   view.UpdateLayout();
+   if(ready()){Require(true,message);return;}
+   System.Threading.Thread.Sleep(10);
+  }while(watch.ElapsedMilliseconds<6000);
+  throw new Exception(message);
+ }
+ static void LiveLogs(){
+  const string stamp="2026-12-07 22:00:00 ";
+  string path=Store.FilePath("运行日志.txt");
+  System.IO.File.WriteAllLines(path,Enumerable.Range(0,4005).Select(i=>stamp+"event-"+i.ToString("D4")),System.Text.Encoding.UTF8);
+  var reader=new LogCursor();
+  var start=reader.Read(path,"2026-12-07",line=>line);
+  Require(start.Reset&&start.Rows.Length==4000&&start.Rows.First().Text.EndsWith("event-0005")&&start.Rows.Last().Text.EndsWith("event-4004"),"含 BOM 的日志只保留当日最新 4000 条");
+  var part=System.Text.Encoding.UTF8.GetBytes(stamp+"[WARN] [系统] 中文\r\n");
+  using(var file=System.IO.File.Open(path,System.IO.FileMode.Append,System.IO.FileAccess.Write,System.IO.FileShare.Read)){
+   file.Position=file.Length;file.Write(part,0,part.Length-3);file.Flush();
+   Require(reader.Read(path,"2026-12-07",line=>line).Rows.Length==0,"跨 UTF-8 字节的半行不能展示");
+   file.Write(part,part.Length-3,3);
+  }
+  var delta=reader.Read(path,"2026-12-07",line=>line);
+  Require(!delta.Reset&&delta.Rows.Single().Text.EndsWith("中文")&&reader.Read(path,"2026-12-07",line=>line).Rows.Length==0,"完整增量只消费一次");
+  string rotated=path+".rotation";
+  System.IO.File.WriteAllLines(rotated,new[]{stamp+"旧记录",stamp+new string('A',450),stamp+"末行"});
+  var rotation=new LogCursor();rotation.Read(rotated,"2026-12-07",line=>line);
+  System.IO.File.WriteAllLines(rotated,new[]{stamp+"新记录",stamp+new string('A',450),stamp+"末行",stamp+"新增"});
+  var rotatedRows=rotation.Read(rotated,"2026-12-07",line=>line);
+  Require(rotatedRows.Reset&&rotatedRows.Rows.Length==4&&rotatedRows.Rows.First().Text.EndsWith("新记录"),"更长的轮换文件在旧偏移处仍相同时也重建");
+  string head=stamp+new string('A',300),tail=stamp+new string('B',300);
+  System.IO.File.WriteAllLines(rotated,new[]{head,stamp+"旧中段",tail});
+  rotation.Read(rotated,"2026-12-07",line=>line);
+  System.IO.File.WriteAllLines(rotated,new[]{head,stamp+"新中段",tail,stamp+"维护后追加"});
+  Store.PruneLog(rotated,new DateTime(2026,12,7));
+  var maintained=rotation.Read(rotated,"2026-12-07",line=>line);
+  Require(maintained.Reset&&maintained.Rows.Length==4&&maintained.Rows[1].Text.EndsWith("新中段"),"七日维护替换后即使首尾标记一致也丢弃旧游标");
+  System.IO.File.Delete(rotated);
+  Require(rotation.Read(rotated,"2026-12-07",line=>line).Reset,"删除日志文件后清空旧快照");
+  var account=new Account{ApiAccount="offline-user",ApiSecret="offline-cipher"};
+  var view=new Dashboard(new Config{Accounts=new List<Account>{account},SelectedId=account.Id});
+  var savedClock=Store.Clock;
+  string copied=null;view.CopyLogText=text=>copied=text;
+  try{
+   view.Width=view.MinWidth;view.Height=view.MinHeight;view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();
+   Click(view,"LogsNav");view.UpdateLayout();
+   var list=view.Find<ListBox>("LogRows");
+   var scroll=(ScrollViewer)list.Template.FindName("LogScroll",list);
+   WaitForLogs(view,()=>list.Items.Count==4000&&scroll.ScrollableHeight>0&&scroll.VerticalOffset==scroll.ScrollableHeight,"进入日志页后自动跟随至末尾");
+   Require(list.ItemContainerGenerator.ContainerFromIndex(0)==null&&list.ActualHeight>100,"最小窗口日志列表虚拟化且高度可用");
+   scroll.ScrollToTop();WaitForLogs(view,()=>scroll.VerticalOffset==0,"上翻停止跟随");
+   var original=list.Items[5];
+   System.IO.File.AppendAllText(path,stamp+"[ERROR] [手动签到] [账号序号 2] [操作 deadbeef] [OUTSIDE] 未提交 offline-user offline-cipher token=test-secret\r\n");
+   WaitForLogs(view,()=>view.Find<Button>("FollowLogs").Content.ToString().Contains("1 条"),"暂停期间显示新记录数");
+   Require(scroll.VerticalOffset==0&&list.Items.Count==4000&&list.Items[4]==original,"增量保留未过期对象，暂停期间不跳到底部");
+   Click(view,"FollowLogs");WaitForLogs(view,()=>scroll.VerticalOffset==scroll.ScrollableHeight,"恢复跟随");
+   var search=view.Find<TextBox>("LogSearch");var level=view.Find<ListBox>("LogLevel");
+   search.Text="DEADBEEF";level.SelectedIndex=2;Require(list.Items.Count==0,"等级与关键词取交集");
+   level.SelectedIndex=3;var row=list.Items.Cast<LogRow>().Single();
+   Require(row.Time=="22:00:00"&&row.Level=="ERROR"&&row.Account.Contains("2")&&row.Operation.Contains("deadbeef")&&row.Action=="手动签到"&&row.Result=="OUTSIDE","分栏解析诊断记录");
+   Click(view,"CopyLogs");Require(copied==row.Text&&!copied.Contains("offline-")&&!copied.Contains("test-secret"),"筛选复制只包含展示用的脱敏内容");
+   Require(!view.SafeLog("Authorization: Basic confidential").Contains("confidential")&&!view.SafeLog("Cookie: id=abc; other=confidential").Contains("confidential"),"常见认证头在旧日志中完整隐藏");
+   account.ApiAccount="1234";
+   Require(!view.SafeLog(new string('a',30)+"1234"+new string('b',30)).Contains("aaaaaaaa"),"短账号重复出现在十六进制密钥内时也要完整隐藏密钥");
+   account.ApiAccount="offline-user";
+   search.Clear();level.SelectedIndex=0;list.SelectedIndex=1;Click(view,"CopyLogs");Require(copied==((LogRow)list.SelectedItem).Text,"选择后仅复制选中行");
+   account.ApiAccount="token";
+   var legacy=new[]{
+    "{\"password\":\"private\",\"token\":\"abc\"}",
+    "password=\"alpha beta\"",
+    "password=abc,def;ghi",
+    "token=private",
+    "Authorization: Basic private",
+    "Cookie: sid=abc; key=def",
+    "{'用户名': 'private'}",
+    "{\\\"accessToken\\\":\\\"private\\\"}",
+    "密码：alpha beta"
+   };
+   System.IO.File.WriteAllLines(path,legacy.Select((value,index)=>stamp+"旧记录-"+index+" "+value));
+   Click(view,"RefreshLogs");
+   WaitForLogs(view,()=>list.Items.Count==legacy.Length,"重新载入旧版多格式日志");
+   Click(view,"CopyLogs");
+   Require(copied==String.Join(Environment.NewLine,list.Items.Cast<LogRow>().Select(item=>item.Text))&&copied.Contains("旧记录-8"),"批量复制与全部脱敏显示记录一致");
+   foreach(string fragment in new[]{"private","alpha","beta","abc","def","ghi"})
+    Require(!copied.Contains(fragment),"敏感键先于账号掩码处理，批量复制不残留任何值片段 "+fragment);
+   search.Text="private";Require(list.Items.Count==0,"搜索不匹配被遮蔽的旧版日志值");search.Clear();
+   account.ApiAccount="offline-user";
+   System.IO.File.WriteAllText(path,stamp+"旧版普通记录 password=legacy-secret\r\n2026-12-06 01:00:00 更早记录\r\n");
+   WaitForLogs(view,()=>list.Items.Count==1&&((LogRow)list.Items[0]).Text.Contains("旧版普通记录"),"截断轮换自动重置");
+   Require(!((LogRow)list.Items[0]).Text.Contains("legacy-secret"),"旧版记录也脱敏");
+   var dates=view.Find<WrapPanel>("LogDates");
+   Click(view,"RefreshLogs");((Button)dates.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   WaitForLogs(view,()=>list.Items.Count==1&&((LogRow)list.Items[0]).Text.Contains("更早记录"),"切日丢弃前一日迟到的快照");
+   Store.Clock=delegate{return new DateTime(2026,12,8);};
+   WaitForLogs(view,()=>((Button)dates.Children[0]).Tag.ToString()=="2026-12-08"&&((Button)dates.Children[2]).BorderThickness.Left==2&&list.Items.Count==1,"午夜保留主动选择的历史日期");
+   ((Button)dates.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Store.Clock=delegate{return new DateTime(2026,12,9);};
+   System.IO.File.AppendAllText(path,"2026-12-09 00:00:00 跨日记录\r\n");
+   WaitForLogs(view,()=>list.Items.Count==1&&((LogRow)list.Items[0]).Text.Contains("跨日记录"),"跟随今天时午夜切到新的一天");
+   Click(view,"CalendarNav");view.UpdateLayout();
+   Require(list.Items.Count==0&&!list.IsVisible,"离开日志页释放列表，隐藏期间停止跟随");
+  }finally{Store.Clock=savedClock;view.Close();}
  }
  static IEnumerable<DependencyObject> Descendants(DependencyObject root){yield return root;foreach(object child in LogicalTreeHelper.GetChildren(root)){var dependency=child as DependencyObject;if(dependency!=null)foreach(var descendant in Descendants(dependency))yield return descendant;}}
  static bool HasSuccessBadge(ListBoxItem item){return ((Grid)item.Content).Children.Cast<UIElement>().OfType<TextBlock>().Any(block=>Convert.ToString(block.Tag)=="SuccessBadge"&&block.Visibility==Visibility.Visible);}
@@ -502,7 +640,18 @@ static class DashboardTests {
     }
     var tabs=view.Find<TabControl>("MainTabs");
     tabs.SelectedIndex=1;RenderClient(view,dir,"accounts");
-    tabs.SelectedIndex=2;RenderClient(view,dir,"logs");
+    System.IO.File.WriteAllLines(Store.FilePath("运行日志.txt"),new[]{
+     "2027-05-07 21:05:00 [INFO] [自动签到] [账号序号 1] [操作 130ad725] [START] 开始处理",
+     "2027-05-07 21:05:01 [INFO] [自动签到] [账号序号 1] [操作 130ad725] [SUBMITTED] 提交接口返回成功 HTTP 初始化=200 HTTP 提交=200 耗时 1062 ms",
+     "2027-05-07 21:10:32 [WARN] [检查连接] [账号序号 2] [操作 efd001a3] [NO_SESSION] 没有可用的登录状态",
+     "2027-05-07 21:11:10 [ERROR] [验证码登录] [账号序号 2] [操作 0012adb3] [TIMEOUT] 等待接口响应超时，最终状态未知",
+     "2027-05-07 21:11:15 [WARN] [系统] 旧备份未更新，请检查本机文件权限。"
+    });
+    tabs.SelectedIndex=2;
+    WaitForLogs(view,()=>view.Find<ListBox>("LogRows").Items.Count==5,"离线日志预览载入");
+    RenderClient(view,dir,"logs");
+    view.Width=view.MinWidth;view.Height=view.MinHeight;RenderClient(view,dir,"minimum-logs");
+    view.Width=840;view.Height=650;
     tabs.SelectedIndex=3;view.LoadCloud(true,"https://sync.example.test","school-pc",true);
     view.CloudStatus("本机和云端都修改了计划，请选择要保留的版本。",true);RenderClient(view,dir,"cloud");
     view.Width=view.MinWidth;view.Height=view.MinHeight;RenderClient(view,dir,"minimum-cloud");tabs.SelectedIndex=0;

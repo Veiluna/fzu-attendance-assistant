@@ -331,3 +331,219 @@ test("后台只返回允许的字段，旧数据异常时禁止泄漏",async t=>
   await call(pc,undefined,key,503);
   assert.equal((await row()).revision,1);
 });
+
+const editPlan = pc+"/plan";
+function draft(detail, changes={}) {
+  const a = detail.plan.accounts[0];
+  return {stamp:detail.device.stamp,today:detail.today,accountId:a.id,mode:"dates",time:a.time,
+    plans:a.plans,scheduledDates:a.scheduledDates ?? [],...changes};
+}
+test("后台将每日改成仅指定日期，四天原子提交，设备回执与跨日关闭分开显示",async t=>{
+  const {call,login,db} = setup(t);
+  let now = Date.parse("2026-12-17T11:00Z");
+  db.function("date",(source,offset)=>{
+    assert.equal(source,"now");
+    assert.equal(offset,"+8 hours");
+    return new Date(now+28800000).toISOString().slice(0,10);
+  });
+  t.mock.method(Date,"now",()=>now);
+  const auth = await login();
+  const second = {...plan.accounts[0],id:"b".repeat(32)};
+  const local = {enabled:true,accounts:[{...plan.accounts[0],enabled:true},second]};
+  await call(device+"/sync",{...initial,plan:local,labels:{[second.id]:"备用",[local.accounts[0].id]:"示例"}},client);
+  const detail = await call(pc);
+  assert.equal(detail.today,"2026-12-17");
+  const dates = [17,18,19,20].map(d=>"2026-12-"+d);
+  const body = draft(detail,{plans:Object.fromEntries(dates.map(d=>[d,"21:05"])),scheduledDates:dates});
+  await call(editPlan,body,null,200,auth);
+  await call(editPlan,body,key,409);
+  const saved = await call(pc);
+  assert.equal(saved.device.revision,2);
+  assert.equal(saved.plan.accounts[0].label,"示例");
+  assert.deepEqual(saved.plan.accounts[0].scheduledDates,dates);
+  assert.deepEqual(saved.plan.accounts[1],{...second,label:"备用"});
+  const pulled = await call(device+"/sync",{revision:1,dirty:false,plan:local},client);
+  assert.deepEqual(pulled.plan.accounts[0],{...local.accounts[0],plans:body.plans});
+  assert.notEqual((await call(pc)).device.appliedRevision,2);
+  await call(device+"/sync",{...pulled,dirty:false},client);
+  assert.equal((await call(pc)).device.appliedRevision,2);
+  now = Date.parse("2026-12-20T16:00Z");
+  const expired = await call(pc);
+  assert.equal(expired.awaitingSync,true);
+  assert.equal(expired.plan.accounts[0].enabled,false);
+  await call(editPlan,draft(saved,{mode:"daily",scheduledDates:[]}),key,409);
+  const off = await call(device+"/sync",{...pulled,dirty:false},client);
+  assert.equal(off.plan.accounts[0].enabled,false);
+  assert.equal(off.revision,3);
+});
+const planTime = {"X-Fzu-Plan-Time":"1"};
+test("只有新版电脑完成同步后才能改默认时间，旧版可改其他排期，降级后旧编辑失效",async t=>{
+  const {call}=setup(t);
+  const synced=await call(device+"/sync",initial,client);
+  const legacy=await call(pc);
+  const change={mode:"daily",time:"21:01"};
+  assert.ok(!legacy.canEditTime);
+  await call(editPlan,draft(legacy,change),key,409);
+  await call(editPlan,draft(legacy,{mode:"daily"}));
+  const poll={...synced,dirty:false};
+  await call(device+"/sync",poll,agent,401,planTime);
+  assert.ok(!(await call(pc)).canEditTime);
+  const updated=await call(device+"/sync",poll,client,200,planTime);
+  const current=await call(pc);
+  assert.equal(current.canEditTime,true);
+  assert.equal(current.plan.accounts[0].time,"22:30");
+  const next={...updated,dirty:false};
+  await call(device+"/sync",next,client,200,planTime);
+  assert.equal((await call(pc)).device.stamp,current.device.stamp);
+  await call(device+"/sync",next,client);
+  const downgraded=await call(pc);
+  assert.ok(!downgraded.canEditTime);
+  assert.notEqual(downgraded.device.stamp,current.device.stamp);
+  await call(editPlan,draft(current,change),key,409);
+  await call(editPlan,draft(downgraded,change),key,409);
+  assert.deepEqual((await call(pc)).plan,current.plan);
+});
+test("单日改时、取消、暂停与每日切换不改总开关，不把时间覆盖误当授权",async t=>{
+  const {call}=setup(t);
+  await call(device+"/sync",{...initial,plan:{...plan,enabled:false}},client,200,planTime);
+  const d="2099-01-02", other="2099-01-03";
+  const edit=async values=>{await call(editPlan,draft(await call(pc),values));return call(pc);};
+  let result=await edit({plans:{[d]:"22:03",[other]:"21:35"},scheduledDates:[d]});
+  assert.equal(result.plan.enabled,false);
+  result=await edit({plans:{[d]:"23:59"}});
+  assert.deepEqual(result.plan.accounts[0].scheduledDates,[d]);
+  assert.deepEqual(result.plan.accounts[0].plans,{[d]:"23:59"});
+  result=await edit({mode:"paused",scheduledDates:[]});
+  assert.equal(result.plan.accounts[0].enabled,false);
+  assert.equal(result.plan.accounts[0].scheduledDates,undefined);
+  result=await edit({mode:"daily",time:"21:01",plans:{[d]:"skip"}});
+  assert.deepEqual(result.plan.accounts[0],{...plan.accounts[0],enabled:true,time:"21:01",plans:{[d]:"skip"}});
+  assert.equal((await edit({mode:"daily"})).device.revision,result.device.revision);
+});
+test("后台排期拒绝错误角色、非法日期、越权字段、过期版本和停用设备",async t=>{
+  const {call,row}=setup(t);
+  await call(device+"/sync",initial,client);
+  const detail=await call(pc);
+  const body=draft(detail,{mode:"daily"});
+  for(const role of [null,agent,client]) await call(editPlan,body,role,401);
+  for(const patch of [{mode:"dates"},{mode:"on"},{time:"20:59"},{enabled:true},{plans:[]},
+    {plans:{"2099-02-29":"21:05"}},{plans:{"2000-01-01":"skip"}},{plans:{"2099-01-01":"24:00"}},
+    {scheduledDates:["2099-01-01"]},{mode:"dates",scheduledDates:["2099-01-01"],plans:{"2099-01-01":"skip"}}])
+    await call(editPlan,{...body,...patch},key,400);
+  await call(editPlan,{...body,accountId:"b".repeat(32)},key,409);
+  await call(pc+"/disable",{stamp:body.stamp});
+  await call(editPlan,{...body,stamp:(await row()).stamp},key,409);
+  await call(pc+"/enable",{stamp:(await row()).stamp});
+  await call(editPlan,body,key,409);
+  assert.deepEqual((await call(pc)).plan,plan);
+});
+
+test("编辑确认期间、会话撤销或 Agent 抢先改动时，后台不会覆盖在途计划",async t=>{
+  const {env,db,call,login}=setup(t);
+  await call(device+"/sync",initial,client);
+  const body=draft(await call(pc),{mode:"daily"});
+  db.prepare("UPDATE devices SET plan=?").run(JSON.stringify({...plan,confirmEdit:true}));
+  assert.equal((await call(pc)).confirming,true);
+  await call(editPlan,body,key,409);
+  db.prepare("UPDATE devices SET plan=?").run(JSON.stringify(plan));
+  const auth=await login(), prepare=env.DB.prepare;
+  let race="DELETE FROM admin_sessions";
+  env.DB.prepare=sql=>{
+    if (sql.includes("UPDATE devices SET plan=")) db.exec(race);
+    return prepare(sql);
+  };
+  await call(editPlan,body,null,409,auth);
+  race="UPDATE devices SET revision=revision+1";
+  await call(editPlan,body,key,409);
+  assert.deepEqual((await call(pc)).plan,plan);
+});
+
+import {sealAccount} from "./delivery.mjs";
+import {generateKeyPairSync, privateDecrypt, createHmac, createDecipheriv} from "node:crypto";
+
+const pair = generateKeyPairSync("rsa", {modulusLength:3072});
+const {n,e} = pair.publicKey.export({format:"jwk"});
+const pub = {n,e,kid:hash(n)};
+const sampleAccount = {label:"示例昵称",account:"sample-9012",password:"凭据/only-in-test",time:"21:55"};
+const mail = device+"/delivery";
+
+test("Web Crypto 生成的 JWE 可由另一套实现校验并解密，不向 Worker 提交明文",async()=>{
+  const {id,kid,envelope} = await sealAccount(pub,"pc",sampleAccount);
+  assert.equal(kid,pub.kid);
+  assert.match(id,/^[0-9a-f]{32}$/);
+  const parts=envelope.split(".");
+  const [header,cek,iv,cipher,tag] = parts.map(s=>Buffer.from(s,"base64url"));
+  assert.deepEqual(JSON.parse(header),{alg:"RSA-OAEP-256",enc:"A256CBC-HS512",kid});
+  const secret=privateDecrypt({key:pair.privateKey,oaepHash:"sha256"},cek);
+  const size=Buffer.alloc(8);
+  size.writeBigUInt64BE(BigInt(parts[0].length*8));
+  const mac=createHmac("sha512",secret.subarray(0,32)).update(parts[0]).update(iv).update(cipher).update(size).digest();
+  assert.deepEqual(tag,mac.subarray(0,32));
+  const aes=createDecipheriv("aes-256-cbc",secret.subarray(32),iv);
+  const data=JSON.parse(Buffer.concat([aes.update(cipher),aes.final()]));
+  assert.ok(Math.abs(Date.now()-data.issued)<60000);
+  assert.deepEqual(data,{...sampleAccount,device:"pc",id,issued:data.issued});
+  await assert.rejects(()=>sealAccount({...pub,kid:"a".repeat(64)},"pc",sampleAccount));
+});
+
+test("管理员加密投递，仅匹配的设备可收取，核对回执后清除密文且不改计划",async t=>{
+  const {db,call,row}=setup(t);
+  await call(device+"/sync",initial,client);
+  await call(mail,{},agent,401);
+  await call(mail,{},key,401);
+  const before=await call(mail,{},client);
+  const suffixes={[plan.accounts[0].id]:"9012"};
+  const register={stamp:before.stamp,n,suffixes,ack:null};
+  await call(mail,register,client);
+  await call(mail,register,client,409);
+  const info=await call(pc);
+  assert.deepEqual(info.deliveryKey,pub);
+  assert.equal(info.plan.accounts[0].suffix,"9012");
+  assert.deepEqual((await call(device+"/plan",undefined,agent)).plan,plan);
+  const sealed=await sealAccount(pub,"pc",sampleAccount);
+  const add={stamp:info.device.stamp,...sealed};
+  await call(pc+"/accounts",add,agent,401);
+  await call(pc+"/accounts",{...add,password:"unsafe"},key,400);
+  await call(pc+"/accounts",add);
+  await call(pc+"/accounts",add,key,409);
+  const sent=await call(pc);
+  assert.equal(sent.pending[0].id,sealed.id);
+  assert.ok(!JSON.stringify(sent).includes(sealed.envelope));
+  const incoming=await call(mail,{},client);
+  assert.equal(incoming.item.envelope,sealed.envelope);
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM device_delivery").get()).includes("only-in-test"));
+  const ack={stamp:incoming.stamp,n,suffixes:{},ack:{id:sealed.id,result:"added"}};
+  await call(mail,ack,client);
+  await call(mail,ack,client,409);
+  const done=await call(pc);
+  assert.equal(done.pending.length,0);
+  assert.equal(done.receipts[0].result,"added");
+  assert.deepEqual(done.plan,plan);
+  assert.equal((await row()).revision,1);
+  assert.ok(!JSON.stringify(db.prepare("SELECT * FROM device_delivery").get()).includes(sealed.envelope));
+  await call(pc+"/accounts",{...add,stamp:done.device.stamp},key,409);
+});
+
+test("待收账号可撤销，禁用或换钥后拒收，禁止上传多余身份信息",async t=>{
+  const {call,row}=setup(t);
+  await call(device+"/sync",initial,client);
+  const register={stamp:(await call(mail,{},client)).stamp,n,suffixes:{},ack:null};
+  for(const suffixes of [{bad:"2345"},{[plan.accounts[0].id]:"123456"},{["f".repeat(32)]:"9012"}])
+    await call(mail,{...register,suffixes},client,400);
+  await call(mail,register,client);
+  const data=await sealAccount(pub,"pc",sampleAccount);
+  const add={...data,stamp:(await row()).stamp};
+  await call(pc+"/accounts",{...add,envelope:"bad"},key,400);
+  await call(pc+"/accounts",add);
+  await call(pc+"/disable",{stamp:(await row()).stamp});
+  await call(mail,{},client,401);
+  await call(pc+"/accounts",{...add,stamp:(await row()).stamp},key,409);
+  await call(pc+"/cancel-account",{id:data.id,stamp:(await row()).stamp});
+  await call(pc+"/enable",{stamp:(await row()).stamp});
+  assert.equal((await call(mail,{},client)).item,null);
+  const next=await sealAccount(pub,"pc",sampleAccount);
+  await call(pc+"/accounts",{...next,stamp:(await row()).stamp});
+  await call(pc+"/reset",{stamp:(await row()).stamp,confirm:"pc",agentHash:hash("4".repeat(64)),deviceHash:hash("5".repeat(64))});
+  assert.equal((await call(pc)).deliveryKey,undefined);
+  assert.equal((await call(mail,{},"5".repeat(64))).item,null);
+});

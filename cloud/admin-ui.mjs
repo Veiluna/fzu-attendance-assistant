@@ -1,3 +1,5 @@
+import { sealAccount } from "./delivery.mjs";
+
 const icon = path => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + path + '"/></svg>';
 const cloud = icon("M7 19H5a4 4 0 0 1-1-7.9A8 8 0 0 1 19.5 9 5 5 0 0 1 19 19h-2M8 14l3 3 5-6");
 const key = icon("M13 12a5.5 5.5 0 1 0-1.5-3L3 17.5V21h4v-3h3v-3zM17 7h.1");
@@ -12,7 +14,7 @@ export const html = `<!doctype html>
 <link rel="stylesheet" href="/admin/style.css"><script defer src="/admin/app.js"></script>
 </head><body>
 <header><div class="wrap row">
-  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理</span>
+  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理 · 1.6.0</span>
   <button id="logout" hidden>${icon("M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5")}退出登录</button>
 </div></header>
 <main class="wrap">
@@ -26,7 +28,7 @@ export const html = `<!doctype html>
       </svg>
       <i class="mainIcon">${cloud}</i><i class="left">${device}</i><i class="right">${key}</i><i class="bottom">${icon("m5 12 5 5 9-10")}</i>
     </div>
-    <h1>云端设备管理</h1><p>为新设备签发授权码，查看账号计划和同步进度。</p>
+    <h1>云端设备管理</h1><p>管理设备授权、账号和同步计划。</p>
   </div>
   <div class="access">
     <h2>管理员登录</h2>
@@ -50,12 +52,12 @@ export const html = `<!doctype html>
   </div>
   <p id="message" class="message" role="status"></p>
   <div class="stats">
-    <div>${device}<span>全部设备</span><strong id="total"></strong></div>
-    <div>${cloud}<span>允许同步</span><strong id="active"></strong></div>
-    <div>${icon("M12 3a9 9 0 1 1-.01 0M9 9v6m6-6v6")}<span>已禁用</span><strong id="disabled"></strong></div>
+    <button id="filterAll" aria-pressed="true">${device}<span>全部设备</span><strong id="total"></strong></button>
+    <button id="filterActive" aria-pressed="false">${cloud}<span>允许同步</span><strong id="active"></strong></button>
+    <button id="filterDisabled" aria-pressed="false">${icon("M12 3a9 9 0 1 1-.01 0M9 9v6m6-6v6")}<span>已禁用</span><strong id="disabled"></strong></button>
   </div>
   <section class="card">
-    <div class="row heading"><h2>设备列表</h2>
+    <div class="row heading"><h2>设备列表 <span id="deviceCount"></span></h2>
       <input type="search" id="search" aria-label="搜索设备 ID 或备注" placeholder="搜索设备 ID 或备注" autocomplete="off" spellcheck="false">
     </div>
     <div class="grid legend"><span>设备 ID / 备注</span><span>同步权限</span><span>最近联系（北京时间）</span><span>已应用 / 云端版本</span><span>操作</span></div>
@@ -68,25 +70,90 @@ export const html = `<!doctype html>
 </section>
 </main>
 <dialog id="detail" aria-labelledby="deviceTitle">
-  <div class="row heading"><h2 id="deviceTitle">设备详情</h2><button id="closeDetail" aria-label="关闭详情">${close}</button></div>
-  <div class="content">
-    <code class="identifier" id="deviceId"></code>
-    <p id="info"></p>
-    <label for="note">设备备注（最多 60 字）</label>
-    <div class="row"><input id="note" maxlength="60" autocomplete="off" spellcheck="false" placeholder="请勿填写个人信息"><button id="saveNote">保存备注</button></div>
-    <h3>账号计划</h3><p id="plan"></p>
-    <div id="accountTools" hidden>
-      <small>序号按当前计划排列。要显示备注，请在助手「云端同步」中勾选「同步账号备注」。</small>
-      <div class="row">
-        <input type="search" id="accountSearch" aria-label="搜索当前设备的账号备注或匿名 ID" placeholder="搜索账号备注或匿名 ID" autocomplete="off" autocapitalize="none" spellcheck="false">
-        <button id="clearAccountSearch" aria-label="清除账号搜索" hidden>清除</button>
+  <div class="row heading">
+    <h2 id="deviceTitle">设备详情</h2>
+    <button id="refreshPlan" aria-label="刷新同步状态">${icon("M20 10a8 8 0 1 0 0 4M20 4v6h-6")}刷新</button>
+    <button id="closeDetail" aria-label="关闭详情">${close}</button>
+  </div>
+  <p id="detailMessage" class="message" role="status"></p>
+  <div class="detailBody" id="detailBody">
+    <aside>
+      <code class="identifier" id="deviceId"></code>
+      <p id="info"></p>
+      <label for="note">设备备注（最多 60 字）</label>
+      <div class="noteEditor">
+        <input id="note" maxlength="60" autocomplete="off" spellcheck="false" placeholder="请勿填写个人信息">
+        <button id="saveNote">保存备注</button>
       </div>
-      <small id="accountCount" role="status"></small>
-    </div>
-    <div id="accounts"></div>
-    <p id="detailMessage" class="message" role="status"></p>
+      <section id="queuePanel" hidden>
+        <h3>待接收 <span id="queueCount"></span></h3>
+        <div id="queue"></div>
+      </section>
+      <section id="receiptPanel" hidden>
+        <h3>接收回执</h3>
+        <div id="receipts"></div>
+      </section>
+    </aside>
+    <section class="plans">
+      <div class="row planHeading">
+        <h3>账号计划</h3>
+        <button id="addAccount" class="primary">${icon("M4 12h16M12 4v16")}新增账号</button>
+      </div>
+      <p id="plan"></p><small id="syncState" role="status"></small>
+      <p id="unavailable"></p>
+      <section id="accountForm" hidden aria-label="新增账号">
+        <p>请与电脑上的公钥指纹核对 <code id="fingerprint"></code></p>
+        <label class="row verifyKey"><input id="verified" type="checkbox" autocomplete="off">我已确认指纹一致</label>
+        <div class="fields">
+          <div><label for="newLabel">昵称</label>
+            <input id="newLabel" maxlength="80" autocomplete="off" spellcheck="false"></div>
+          <div><label for="newTime">签到时间（北京时间）</label>
+            <input id="newTime" type="time" min="21:00" max="23:59" autocomplete="off"></div>
+          <div><label for="newAccount">登录账号</label>
+            <input id="newAccount" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+          <div><label for="newPassword">密码</label>
+            <div class="row"><input id="newPassword" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+              <button id="showPassword" aria-label="显示密码">显示</button></div></div>
+        </div>
+        <p>浏览器加密后发送，电脑须在 24 小时内接收。新账号默认关闭自动签到。</p>
+        <div class="row actions"><button id="cancelAccount">取消</button><button id="saveAccount" class="primary">加密发送</button></div>
+      </section>
+      <div id="accountTools" hidden>
+        <div class="row">
+          <label for="accountSearch">昵称</label>
+          <input type="search" id="accountSearch" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button id="clearAccountSearch" aria-label="清除昵称搜索" hidden>清除</button>
+        </div>
+        <p id="accountCount" role="status"></p>
+      </div>
+      <div id="accounts"></div>
+    </section>
   </div>
   <div class="row foot"><button id="toggle"></button><button id="reset">重置密钥</button><button id="delete" class="danger">删除设备</button></div>
+</dialog>
+<dialog id="editor" aria-labelledby="editorTitle">
+  <div class="row heading"><h2 id="editorTitle">编辑签到计划</h2><button id="closeEditor" aria-label="关闭计划编辑">${close}</button></div>
+  <div class="content">
+    <strong id="editName"></strong><small id="editContext"></small>
+    <div class="row settings">
+      <div><label for="mode">签到方式</label><select id="mode"><option value="dates">仅指定日期</option><option value="daily">每日签到</option><option value="paused">暂停签到</option></select></div>
+      <div><label for="defaultTime">默认时间</label><input id="defaultTime" type="time" min="21:00" max="23:59"></div>
+    </div>
+    <p id="modeHelp"></p>
+    <div id="datesPanel">
+      <div class="row monthBar"><button id="prevMonth" aria-label="上个月">‹</button><strong id="month" aria-live="polite"></strong><button id="nextMonth" aria-label="下个月">›</button></div>
+      <div class="calendar week" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div id="calendar" class="calendar"></div>
+      <div class="row pickInfo"><span id="picked" role="status"></span><button id="unpick" class="link">清空选择</button></div>
+      <div class="row batch">
+        <input id="batchTime" type="time" aria-label="所选日期签到时间" min="21:00" max="23:59">
+        <button id="applyTime">应用时间</button><button id="removeDates"></button><button id="resetDates">恢复默认</button>
+      </div>
+    </div>
+    <p id="preview" role="status"></p>
+    <p class="message" id="editorMessage" role="alert"></p>
+  </div>
+  <div class="row foot"><button id="discard">取消</button><button class="primary" id="savePlan">保存计划</button></div>
 </dialog>
 <dialog id="action" aria-labelledby="actionTitle">
   <div class="row heading"><h2 id="actionTitle"></h2><button id="closeAction" aria-label="关闭操作">${close}</button></div>
@@ -111,6 +178,7 @@ export const html = `<!doctype html>
 export const js = String.raw`
 (() => {
   "use strict";
+  const encrypt = (${sealAccount.toString()});
   const $ = id => document.getElementById(id);
   const text = (id, value = "") => { $(id).textContent = value; };
   function node(tag, value, className = "") {
@@ -123,13 +191,24 @@ export const js = String.raw`
   const validId = value => typeof value === "string" && /^[a-z0-9-]{1,48}$/.test(value);
   const versioned = item => validId(item?.id) && typeof item.stamp === "string" && item.stamp.length > 0;
   const validDevice = item => versioned(item) && typeof item.disabled === "boolean" && typeof item.note === "string";
-  const validAccount = a => typeof a?.id === "string" && typeof a.enabled === "boolean" &&
-    (a.label === undefined || (typeof a.label === "string" && a.label.trim() &&
-      a.label.length <= 80 && !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(a.label))) &&
-    typeof a.time === "string" && a.plans && typeof a.plans === "object";
+  const safeText = value => typeof value === "string" &&
+    !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value);
+  const validLabel = value => safeText(value) && value.trim().length > 0 && value.trim().length <= 80;
+  const validTime = value => typeof value === "string" && /^2[1-3]:[0-5]\d$/.test(value);
+  const validAccount = a => typeof a?.id === "string" && /^[a-f0-9]{32}$/i.test(a.id) &&
+    typeof a.enabled === "boolean" && (a.label === undefined || validLabel(a.label)) &&
+    (a.suffix === undefined || typeof a.suffix === "string" && /^[A-Za-z0-9]{4}$/.test(a.suffix)) &&
+    validTime(a.time) && a.plans && typeof a.plans === "object" && !Array.isArray(a.plans) &&
+    (a.scheduledDates === undefined || (Array.isArray(a.scheduledDates) && a.scheduledDates.length > 0 &&
+      a.scheduledDates.every(day => typeof day === "string" && Object.hasOwn(a.plans,day) && a.plans[day] !== "skip")));
+  const validDelivery = key => key && typeof key.kid === "string" && validKey(key.kid) &&
+    typeof key.n === "string" && /^[A-Za-z0-9_-]{512}$/.test(key.n) && key.e === "AQAB";
+  const validQueued = item => typeof item?.id === "string" && /^[a-f0-9]{32}$/.test(item.id) &&
+    typeof item.expiresAt === "string" && Number.isFinite(Date.parse(item.expiresAt));
   const idle = 15 * 60 * 1000;
   let remembered = false;
   let token = "", devices = [], accounts = [], selected, operation, generation = 0, pending, timer, deadline;
+  let deviceFilter = "filterAll", recipient, initialized = false, stale = false, queue = [];
   const dialogs = ["action","detail"];
   function clearAction() {
     operation = null;
@@ -140,7 +219,19 @@ export const js = String.raw`
     $("action").close();
   }
   function clearDetail() {
-    selected = null;
+    clearEditor();
+    overview = null;
+    unconfirmed = "";
+    text("syncState");
+    $("receipts").replaceChildren();
+    $("receiptPanel").hidden = true;
+    selected = recipient = null;
+    initialized = stale = false;
+    queue = [];
+    clearDraft();
+    $("queue").replaceChildren();
+    $("queuePanel").hidden = true;
+    for (const id of ["fingerprint","unavailable","queueCount"]) text(id);
     $("note").value = "";
     accounts = [];
     $("accountSearch").value = "";
@@ -159,6 +250,8 @@ export const js = String.raw`
     $("remember").checked = false;
     token = "";
     devices = [];
+    deviceFilter = "filterAll";
+    text("deviceCount");
     $("panel").hidden = $("logout").hidden = true;
     $("login").hidden = false;
     clearAction();
@@ -187,7 +280,13 @@ export const js = String.raw`
     timer = setTimeout(expired, idle);
   }
   for (const name of ["pointerdown","keydown","input","wheel"]) document.addEventListener(name,touch,true);
-  document.addEventListener("visibilitychange",expired);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && ($("newPassword").value || $("newAccount").value)) {
+      clearCredentials();
+      if (!pending && !stale) text("detailMessage","页面已隐藏，登录账号和密码已清空。");
+    }
+    expired();
+  });
   window.addEventListener("pagehide", () => exit());
   // A persisted login uses only an HttpOnly session cookie. Never persist the administrator key in JS.
   async function session(path, method, key = "") {
@@ -241,7 +340,8 @@ export const js = String.raw`
   $("origin").textContent = location.origin;
   const errors = {400:"输入不符合要求，请检查后重试。",401:"管理员密钥无效，请重新登录。",
     404:"记录不存在，请刷新列表。",409:"设备或授权码状态已变化，请刷新列表后重试。",
-    503:"服务暂不可用，请稍后刷新。"};
+    503:"服务暂不可用，请稍后刷新。",
+    encryption:"未能加密，账号未发送。请刷新并重新核对电脑指纹。"};
   async function request(path, data) {
     const headers = remembered ? {"X-Admin-Session":"1"} : {Authorization:"Bearer " + token};
     const options = { headers, signal:pending.signal, redirect:"error", cache:"no-store",
@@ -258,7 +358,8 @@ export const js = String.raw`
       if (!Array.isArray(result.devices) || !result.devices.every(validDevice) ||
           !Array.isArray(result.codes) || !result.codes.every(versioned)) throw 0;
     } else if (!data) {
-      const {device,plan} = result;
+      const {device,plan,pending:items = [],receipts = []} = result;
+      if (!Array.isArray(items) || !items.every(validQueued) || !Array.isArray(receipts) || !receipts.every(validQueued)) throw 0;
       if (!validDevice(device) || path !== "devices/"+device.id ||
           !(plan === null || (typeof plan?.enabled === "boolean" &&
             Array.isArray(plan.accounts) && plan.accounts.every(validAccount)))) throw 0;
@@ -267,19 +368,21 @@ export const js = String.raw`
     } else if (result.ok !== true) throw 0;
     return result;
   }
+  const uncertainWrite = status => ![400,401,404,409,413,"encryption"].includes(status);
   async function run(message, work, success, uncertain = false, completed = "") {
     if (pending || expired() || (!token && !remembered)) return;
     const controller = pending = new AbortController();
-    $(message).className = "message";
+    $(message).className = "message working";
     const timeout = setTimeout(() => controller.abort(), 20000);
     text(message,"处理中…");
-    $("loginButton").disabled = $("refresh").disabled = true;
+    $("loginButton").disabled = $("refresh").disabled = $("issue").disabled = true;
+    updateControls();
     try {
       const value = await work();
       if (pending !== controller || expired()) return;
       text(message);
       pending = null;
-      success(value);
+      return success(value);
     } catch (status) {
       if (pending !== controller || expired()) return;
       if (status === 401 && message !== "loginError" && !operation?.keys) return exit(errors[401]);
@@ -288,15 +391,27 @@ export const js = String.raw`
         operation.logout = true;
         text("impact","管理员认证失效，请保存新密钥。关闭后需重新登录。");
       }
-      const unknown = uncertain && ![400,401,404,409].includes(status);
+      $(message).className = "message";
+      const unknown = uncertain && uncertainWrite(status);
+      if (message === "editorMessage" && draft && (unknown || [404,409].includes(status))) {
+        draft.locked = true;
+        $("savePlan").disabled = true;
+        invalidatePlan();
+      }
       const fail = unknown ? "未能确认操作结果，请关闭弹窗并刷新核对。" : errors[status] || "未能读取数据，请检查网络后重试。";
       if (message === "actionMessage" && (unknown || [401,404,409].includes(status))) {
         $("verify").hidden = $("submitAction").hidden = $("acknowledge").hidden = true;
         text("cancel","关闭");
       }
-      text(message, operation?.keys && unknown
+      text(message, message === "editorMessage" && status === 409 ? "计划已变化或已跨日。请关闭编辑，刷新同步状态后重新核对。"
+        : status === 413 && message === "editorMessage" ? "计划过大，请减少日期后重试。" : operation?.keys && unknown
         ? "结果未知，请保留新密钥。在已启用设备上用新密钥验证绑定。核实前请勿再次重置。"
         : completed + fail);
+      if (selected && (unknown || status === 404 || status === 409)) {
+        stale = true;
+        const sending = unconfirmed ? "（编号 "+unconfirmed.slice(0,8)+"）" : "";
+        text("detailMessage",unknown ? "未能确认操作结果"+sending+"，请刷新核对后再操作。" : "设备状态已变化，请刷新详情后核对。");
+      }
       if (message === "loginError") {
         if (remembered && status !== 401 || !$("retryLogout").hidden) {
           $("retryLogout").hidden = false;
@@ -307,7 +422,8 @@ export const js = String.raw`
     } finally {
       clearTimeout(timeout);
       if (pending === controller) pending = null;
-      if (!pending) $("loginButton").disabled = $("refresh").disabled = false;
+      if (!pending) $("loginButton").disabled = $("refresh").disabled = $("issue").disabled = false;
+      updateControls();
     }
   }
   function time(value) {
@@ -316,7 +432,9 @@ export const js = String.raw`
   }
   function drawDevices() {
     const query = $("search").value.trim().toLowerCase();
-    const rows = devices.filter(d => (d.id+" "+d.note).toLowerCase().includes(query)).map(d => {
+    for (const name of ["filterAll","filterActive","filterDisabled"]) $(name).setAttribute("aria-pressed",String(deviceFilter === name));
+    const rows = devices.filter(d => (deviceFilter === "filterAll" || d.disabled === (deviceFilter === "filterDisabled")) &&
+      (d.id+" "+d.note).toLowerCase().includes(query)).map(d => {
       const row = node("div","","grid entry");
       const title = node("div","");
       title.append(node("code",d.id),node("small",d.note || "未填写备注"));
@@ -324,17 +442,25 @@ export const js = String.raw`
       detail.onclick = () => run("message", () => request("devices/"+d.id), showDetail);
       const status = node("span",d.disabled ? "已禁用" : "已启用", d.disabled ? "badge off" : "badge");
       const version = node("span",(d.appliedRevision ?? "未知")+" / "+(d.revision ?? "未知"),"version");
+      if (!d.disabled && Number.isSafeInteger(d.appliedRevision) && Number.isSafeInteger(d.revision) && d.revision > 0) {
+        if (d.appliedRevision < d.revision) version.append(node("small","等待应用","lag"));
+        if (d.appliedRevision === d.revision) version.append(node("small","版本一致","synced"));
+      }
       row.append(title,status,node("span",time(d.lastSeen),"time"),version,detail);
       return row;
     });
-    $("devices").replaceChildren(...(rows.length ? rows : [node("p",query ? "没有匹配的设备，请更换关键词。" : "暂无设备。签发授权码后，在助手中注册新设备。","empty")]));
+    text("deviceCount",rows.length+" / "+devices.length);
+    $("devices").replaceChildren(...(rows.length ? rows : [node("p",query || devices.length ? "没有匹配的设备，请更换关键词。" : "暂无设备。签发授权码后，在助手中注册新设备。","empty")]));
   }
-  function render(result) {
-    devices = result.devices;
+  function updateDevices() {
     text("total",devices.length);
     text("active",devices.filter(d => d.disabled === false).length);
     text("disabled",devices.filter(d => d.disabled === true).length);
     drawDevices();
+  }
+  function render(result) {
+    devices = result.devices;
+    updateDevices();
     const rows = result.codes.map(c => {
       const row = node("div","","row entry pairing");
       const button = node("button","撤销","danger");
@@ -344,6 +470,7 @@ export const js = String.raw`
     });
     $("codes").replaceChildren(...(rows.length ? rows : [node("p","当前没有待使用的授权码。","empty")]));
     $("panel").hidden = $("logout").hidden = false;
+    if (!$("login").hidden) document.documentElement?.scrollTo(0,0);
     $("login").hidden = true;
   }
   function refresh(completed = "") {
@@ -352,6 +479,9 @@ export const js = String.raw`
       text("message",completed || "列表已刷新。");
       $("message").className = "message success";
     }, false, completed ? completed + "列表未更新。" : "");
+  }
+  for (const name of ["filterAll","filterActive","filterDisabled"]) {
+    $(name).onclick = () => { deviceFilter = name; drawDevices(); };
   }
   $("search").oninput = drawDevices;
   $("refresh").onclick = () => refresh();
@@ -428,14 +558,27 @@ export const js = String.raw`
     const rows = [];
     for (const [index,account] of accounts.entries()) {
       const name = account.label?.trim() || "账号 "+(index+1);
-      if (!name.toLowerCase().includes(query) && !account.id.toLowerCase().includes(query)) continue;
+      if (query && !account.label?.trim().toLowerCase().includes(query)) continue;
       const entry = node("div","","account");
       const heading = node("div","","row accountHeading");
       heading.append(node("strong",name,"accountName"),
-        node("span",account.label ? "序号 "+(index+1) : "无备注","accountIndex"));
-      entry.append(heading,node("p",(account.enabled ? "已开启" : "已关闭")+" · 默认时间 "+account.time));
+        node("span",account.label ? "序号 "+(index+1) : "无昵称","accountIndex"));
+      const mode = account.scheduledDates ? "仅指定日期 · "+(account.enabled ? "今日启用" : "今日关闭")
+        : (account.enabled ? "已开启" : "已关闭");
+      const line = node("div","","row schedule");
+      if (account.suffix) line.append(node("code","•••• "+account.suffix,"suffix"));
+      line.append(node("span",mode,account.enabled ? "badge" : "badge off"),
+        node("span","默认 "+account.time));
+      entry.append(heading,line);
       for (const [day, value] of Object.entries(account.plans).sort()) {
-        entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)));
+        const note = account.scheduledDates?.includes(day) ? " · 当日启用" :
+          value !== "skip" && (account.scheduledDates || !account.enabled) ? " · 仅保留时间" : "";
+        entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)+note));
+      }
+      if (overview?.today && !selected.disabled && !overview.confirming) {
+        const edit = node("button","编辑计划","editButton");
+        edit.onclick = () => openEditor(account,name,index);
+        entry.append(edit);
       }
       const full = node("details","");
       const code = node("code","");
@@ -453,28 +596,338 @@ export const js = String.raw`
     drawAccounts();
     $("accountSearch").focus();
   };
-  function showDetail({device,plan}) {
+  let overview, draft, unconfirmed = "";
+  function hidePassword(hidden) {
+    $("newPassword").type = hidden ? "password" : "text";
+    text("showPassword",hidden ? "显示" : "隐藏");
+    $("showPassword").setAttribute("aria-label",hidden ? "显示密码" : "隐藏密码");
+  }
+  function clearCredentials() {
+    $("newPassword").value = $("newAccount").value = "";
+    hidePassword(true);
+  }
+  function clearDraft() {
+    clearCredentials();
+    $("accountForm").hidden = true;
+    $("newLabel").value = "";
+    $("newTime").value = "21:05";
+    $("verified").checked = false;
+  }
+  const draftChanged = () => !$("accountForm").hidden &&
+    ($("newLabel").value || $("newTime").value !== "21:05" || $("newAccount").value || $("newPassword").value);
+  const noteChanged = () => selected && $("note").value !== selected.note;
+  const unsaved = () => noteChanged() || draftChanged();
+
+  function updateControls() {
+    if (!selected) return;
+    const locked = !!pending || stale;
+    const unavailable = selected.disabled ? "恢复设备同步后可新增账号。" :
+      !initialized || !recipient ? "请将电脑端升级至 1.6.0，在「云端同步」勾选「接收加密账号」并同步。" :
+      queue.length >= 20 ? "已有 20 个账号待接收，请先接收或撤销。" : "";
+    text("unavailable",unavailable);
+    for (const id of ["newLabel","newTime","verified","newAccount","newPassword","showPassword","note",
+      "refreshPlan","cancelAccount","closeDetail"]) $(id).disabled = !!pending;
+    for (const id of ["toggle","delete","reset"]) $(id).disabled = locked;
+    $("saveNote").disabled = locked || !noteChanged();
+    $("saveAccount").disabled = locked || !!unavailable;
+    $("addAccount").disabled = locked || !!unavailable || !$("accountForm").hidden;
+    for (const row of $("queue").children) row.lastElementChild.disabled = locked;
+  }
+  function drawQueue() {
+    $("queuePanel").hidden = !queue.length;
+    text("queueCount",queue.length);
+    const rows = queue.map(item => {
+      const entry = node("div","","row queued");
+      const summary = node("div","");
+      summary.append(node("code","编号 "+item.id.slice(0,8)),node("small",time(item.expiresAt).slice(5,16)+" 到期（北京）"));
+      const undo = node("button","撤销","danger");
+      undo.onclick = () => {
+        if (!queue.includes(item) || stale || pending || expired()) return;
+        if (!window.confirm("撤销待接收的账号 "+item.id.slice(0,8)+"？若电脑已取走，撤销无法远程删除电脑上的账号。")) return;
+        return writeDetail("cancel-account",{id:item.id},"已撤销。");
+      };
+      entry.append(summary,undo);
+      return entry;
+    });
+    $("queue").replaceChildren(...rows);
+  }
+  function drawReceipts(receipts) {
+    $("receiptPanel").hidden = !receipts.length;
+    const labels = new Map([["added","已添加"],["duplicate","重复未覆盖"],["rejected","接收失败"]]);
+    $("receipts").replaceChildren(...receipts.map(item => {
+      const row = node("div","","row receipt");
+      row.append(node("code","编号 "+item.id.slice(0,8)),
+        node("span",labels.get(item.result) || "结果未知",item.result === "added" ? "badge" : "badge off"));
+      return row;
+    }));
+  }
+  function showDetail(result) {
+    overview = result;
+    const {device,plan,pending:items = [],deliveryKey,today,awaitingSync,confirming} = result;
+    const first = !selected;
+    const edited = noteChanged();
+    const noteConflict = edited && device.note !== selected.note && device.note !== $("note").value;
+    const next = validDelivery(deliveryKey) ? deliveryKey : null;
+    const changed = !first && (recipient?.kid !== next?.kid || recipient?.n !== next?.n);
+    if (first) clearDraft();
+    if (changed || device.disabled || !plan) {
+      clearCredentials();
+      $("verified").checked = false;
+    }
     selected = device;
+    recipient = next;
+    initialized = !!plan;
+    queue = items;
+    stale = false;
+    devices = devices.map(d => d.id === device.id ? device : d);
+    updateDevices();
+    const known = Number.isSafeInteger(device.revision) && Number.isSafeInteger(device.appliedRevision);
+    const sync = device.disabled ? "已禁用同步" : confirming ? "设备编辑待确认" : awaitingSync ? "跨日开关待同步"
+      : !known || !today || !plan ? "同步状态未知" : device.revision === device.appliedRevision ? "设备已应用" : "待设备同步";
+    text("syncState",sync+" · 设备 "+(device.appliedRevision ?? "未知")+" / 云端 "+(device.revision ?? "未知")+" · 仅表示计划同步");
     text("deviceId",device.id);
-    text("info",(device.disabled ? "已禁用" : "已启用")+" · 最近联系（北京时间）"+time(device.lastSeen));
-    $("note").value = device.note || "";
+    text("info",(device.disabled ? "已禁用" : "已启用")+" · 最近联系（北京时间）");
+    $("info").append(node("span",time(device.lastSeen)));
+    if (!edited) $("note").value = device.note;
     text("toggle",device.disabled ? "恢复同步" : "禁用设备");
+    text("fingerprint",recipient?.kid.slice(0,16) || "不可用");
     accounts = plan?.accounts ?? [];
     text("plan",plan ? "自动签到总开关"+(plan.enabled ? "已开启" : "已关闭")+" · "+accounts.length+" 个账号 · 北京时间"
       : "设备尚未上传计划。");
     $("accountTools").hidden = !accounts.length;
-    $("accountSearch").value = "";
+    if (first) $("accountSearch").value = "";
     drawAccounts();
-    $("detail").showModal();
+    drawQueue();
+    drawReceipts(result.receipts ?? []);
+    updateControls();
+    if (first) {
+      $("detail").showModal();
+      $("detailBody").scrollTop = 0;
+    }
+    const uncertain = unconfirmed && ![...items,...(result.receipts ?? [])].some(item => item.id === unconfirmed);
+    const check = uncertain ? "未查到编号 "+unconfirmed.slice(0,8)+"，请核对目标电脑后再发送。" : "";
+    unconfirmed = "";
+    return [check,changed ? "接收密钥已变化，请重新核对指纹。" : "",
+      noteConflict ? "云端备注已更改为「"+device.note+"」，已保留你的草稿。" : ""].join(" ").trim();
   }
-  $("saveNote").onclick = () => {
+  function reloadDetail(completed = "") {
+    if (!selected || pending || expired()) return;
+    return run("detailMessage",() => request("devices/"+selected.id), result => {
+      const warning = showDetail(result);
+      $("detailMessage").className = warning ? "message" : "message success";
+      text("detailMessage",completed + (warning || (completed ? "" : "详情已刷新。")));
+    },false,completed ? completed+"请刷新详情核对。" : "");
+  }
+  function writeDetail(action,data,completed) {
+    if (!selected || pending || stale || expired()) return;
     const {id,stamp} = selected;
-    const note = $("note").value.trim();
-    return run("detailMessage", () => request("devices/"+id+"/note",{stamp,note}), () => {
-      clearDetail();
-      refresh("备注已保存。");
+    const key = recipient;
+    return run("detailMessage",async () => {
+      let body = data;
+      if (action === "accounts") {
+        const controller = pending;
+        clearCredentials();
+        try {
+          const {id:deliveryId,kid,envelope} = await encrypt(key,id,data);
+          body = {id:deliveryId,kid,envelope};
+        }
+        catch { throw "encryption"; }
+        if (controller !== pending || controller.signal.aborted || expired() || selected?.id !== id) throw "encryption";
+        completed += "编号 "+body.id.slice(0,8)+"。";
+        try { return await request("devices/"+id+"/accounts",{stamp,...body}); }
+        catch (status) {
+          if (pending === controller && uncertainWrite(status)) unconfirmed = body.id;
+          throw status;
+        }
+      }
+      return request("devices/"+id+"/"+action,{stamp,...body});
+    },() => {
+      stale = true;
+      if (action === "accounts") clearDraft();
+      if (action === "note") selected = {...selected,note:$("note").value};
+      return reloadDetail(completed);
     },true);
+  }
+  $("refreshPlan").onclick = () => reloadDetail();
+  $("note").oninput = updateControls;
+  $("saveNote").onclick = () => {
+    if (noteChanged()) return writeDetail("note",{note:$("note").value.trim()},"备注已保存。");
   };
+  $("showPassword").onclick = () => hidePassword($("newPassword").type === "text");
+  $("addAccount").onclick = () => {
+    if (!selected || expired() || $("addAccount").disabled) return;
+    $("accountForm").hidden = false;
+    updateControls();
+    $("newLabel").focus();
+  };
+  $("cancelAccount").onclick = () => {
+    if (pending || draftChanged() && !window.confirm("放弃本次新增账号的内容？")) return;
+    clearDraft();
+    updateControls();
+    $("addAccount").focus();
+  };
+  function invalid(field,message) {
+    $("detailMessage").className = "message";
+    text("detailMessage",message);
+    $(field).focus();
+  }
+  $("saveAccount").onclick = () => {
+    if (!selected || expired() || $("saveAccount").disabled || $("accountForm").hidden) return;
+    const label = $("newLabel").value.trim(), account = $("newAccount").value.trim();
+    const password = $("newPassword").value, time = $("newTime").value;
+    if (!validLabel($("newLabel").value) || /^\d{5,}$|[0-9a-f]{64}/i.test(label))
+      return invalid("newLabel","请输入 1–80 字的昵称，避免使用账号或密钥。");
+    if (!safeText($("newAccount").value) || !account || account.length > 120)
+      return invalid("newAccount","请输入 1–120 字的登录账号。");
+    if (!safeText(password) || !password || password.length > 256)
+      return invalid("newPassword","请输入 1–256 字的密码。");
+    if (label.toLowerCase().includes(account.toLowerCase()) || label.includes(password))
+      return invalid("newLabel","昵称不能包含登录账号或密码。");
+    if (!validTime(time)) return invalid("newTime","请选择 21:00–23:59 的北京时间。");
+    if (!$("verified").checked) return invalid("verified","请先核对电脑上的公钥指纹。");
+    return writeDetail("accounts",{label,account,password,time},"已加密发送，等待电脑接收。");
+  };
+  function invalidatePlan() {
+    stale = true;
+    accounts = [];
+    $("accountTools").hidden = true;
+    drawAccounts();
+    text("plan");
+    text("syncState","同步状态待核实，请刷新同步状态。");
+    devices = devices.map(d => d.id === selected.id ? {...d,appliedRevision:null,revision:null} : d);
+    drawDevices();
+  }
+  function clearEditor() {
+    draft = null;
+    for (const id of ["editName","editContext","month","picked","preview","editorMessage","modeHelp"]) text(id);
+    $("calendar").replaceChildren();
+    $("batchTime").value = $("defaultTime").value = "";
+    $("editor").close();
+  }
+  function openEditor(a,name,index) {
+    if (pending || expired() || !selected || stale || !accounts.includes(a)) return;
+    const today = overview.today;
+    draft = {id:a.id, month:today.slice(0,7), today, dates:new Set(a.scheduledDates),
+      plans:{...a.plans}, picks:new Set(), locked:false};
+    lockFields(false);
+    text("editName",name+" · 序号 "+(index+1));
+    text("editContext",selected.id+" · 北京时间 "+today+" · 可用时间 21:00–23:59"+
+      (overview.canEditTime === true ? "" : "。修改默认时间前，请先升级电脑端至 1.6.0 并同步。"));
+    $("mode").value = a.scheduledDates ? "dates" : a.enabled ? "daily" : "paused";
+    $("defaultTime").value = $("batchTime").value = a.time;
+    paint();
+    $("editor").showModal();
+  }
+  function paint() {
+    const {month,today,picks,dates,plans,locked} = draft;
+    const daily = $("mode").value === "daily", paused = $("mode").value === "paused";
+    $("datesPanel").hidden = paused;
+    text("modeHelp",daily ? "每天按默认时间执行。可选中日期改时间、跳过或恢复默认。"
+      : paused ? "保存后停止自动签到，清除指定日期授权，保留日期时间和跳过记录。"
+      : "选中日期后点「应用时间」。绿色为已安排，蓝色为选中。最后一天结束后自动关闭。");
+    text("month",month.replace("-"," 年 ")+" 月");
+    $("prevMonth").disabled = month <= today.slice(0,7);
+    $("nextMonth").disabled = month === "9999-12";
+    const first = new Date(month+"-01T00:00:00Z");
+    const cells = Array.from({length:(first.getUTCDay()+6)%7},()=>node("span",""));
+    const count = new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate();
+    for (let number=1;number<=count;number++) {
+      const day = month+"-"+String(number).padStart(2,"0");
+      const past = day < today, picked = picks.has(day), skip = daily && plans[day] === "skip";
+      const active = !past && !paused && (daily ? !skip : dates.has(day));
+      const value = past ? "" : skip ? "跳过" : active ? plans[day] || $("defaultTime").value : "";
+      const cell = node("button",String(number),(active ? "planned " : "")+(picked ? "picked" : ""));
+      cell.disabled = past;
+      cell.setAttribute("aria-label",day+" "+(past ? "已过期" : value || "未安排"));
+      cell.setAttribute("aria-pressed",String(picked));
+      if (day === today) cell.setAttribute("aria-current","date");
+      cell.append(node("small",value));
+      cell.onclick = () => {
+        if (pending || past || !draft || expired()) return;
+        if (picked) picks.delete(day); else picks.add(day);
+        paint();
+        $("calendar").children[cells.indexOf(cell)].focus();
+      };
+      cells.push(cell);
+    }
+    $("calendar").replaceChildren(...cells);
+    text("picked",picks.size ? "已选 "+picks.size+" 天"+([...picks].some(day=>!day.startsWith(month)) ? "（含其他月份）" : "") : "点击日期可多选，支持跨月");
+    text("removeDates",daily ? "跳过" : "取消安排");
+    $("resetDates").hidden = !daily;
+    for (const id of ["applyTime","removeDates","resetDates","unpick"]) $(id).disabled = !picks.size;
+    const ordered = [...dates].sort();
+    const summary = paused ? "暂停签到" : daily ? "每日签到 · 默认 "+$("defaultTime").value
+      : dates.size ? "仅签 "+dates.size+" 天 · "+ordered.map(d=>d.slice(2)+" "+plans[d]).join("、") : "尚未安排日期";
+    text("preview",summary+(overview.plan.enabled ? "" : " · 总开关关闭，计划不会执行"));
+    $("savePlan").disabled = locked || !!picks.size || (!paused && !daily && !dates.size);
+    if (!locked) text("editorMessage",picks.size ? "所选日期还未应用，请先处理或清空选择。" : "");
+  }
+  function shiftMonth(n) {
+    if (!draft || pending || expired()) return;
+    const cursor = new Date(draft.month+"-01T00:00:00Z");
+    cursor.setUTCMonth(cursor.getUTCMonth()+n);
+    const month = cursor.toISOString().slice(0,7);
+    if (month < draft.today.slice(0,7)) return;
+    draft.month = month;
+    paint();
+  }
+  $("prevMonth").onclick = () => shiftMonth(-1);
+  $("nextMonth").onclick = () => shiftMonth(1);
+  $("mode").onchange = $("defaultTime").onchange = () => {
+    if (!draft || pending || expired()) return;
+    draft.dirty = true;
+    if ($("mode").value === "paused") draft.picks.clear();
+    paint();
+  };
+  $("unpick").onclick = () => { if (draft && !pending) { draft.picks.clear(); paint(); } };
+  function batch(action) {
+    if (!draft || pending || expired() || !draft.picks.size || draft.locked) return;
+    const daily = $("mode").value === "daily", value = $("batchTime").value;
+    if (action === "set" && !validTime(value)) return text("editorMessage","请填写 21:00 至 23:59 的签到时间。");
+    draft.dirty = true;
+    for (const day of draft.picks) {
+      if (action === "set") {
+        draft.plans[day] = value;
+        if (!daily) draft.dates.add(day);
+      } else if (daily) {
+        draft.dates.delete(day);
+        if (action === "remove") draft.plans[day] = "skip";
+        else delete draft.plans[day];
+      } else if (draft.dates.delete(day)) {
+        delete draft.plans[day];
+      }
+    }
+    if (!daily && !draft.dates.size) $("mode").value = "paused";
+    draft.picks.clear();
+    paint();
+  }
+  $("applyTime").onclick = () => batch("set");
+  $("removeDates").onclick = () => batch("remove");
+  $("resetDates").onclick = () => batch("reset");
+  function lockFields(locked) {
+    for (const id of ["mode","batchTime","savePlan"]) $(id).disabled = locked;
+    $("defaultTime").disabled = locked || overview?.canEditTime !== true;
+  }
+  $("savePlan").onclick = () => {
+    if (!draft || pending || expired() || draft.locked || $("savePlan").disabled) return;
+    const mode = $("mode").value, time = $("defaultTime").value;
+    if (!validTime(time)) return text("editorMessage","默认时间应为 21:00 至 23:59。");
+    const body = {stamp:selected.stamp,today:draft.today,accountId:draft.id,mode,time,plans:draft.plans,
+      scheduledDates:mode === "dates" ? [...draft.dates].sort() : []};
+    const editing = draft;
+    lockFields(true);
+    return run("editorMessage",()=>request("devices/"+selected.id+"/plan",body),()=>{
+      clearEditor();
+      invalidatePlan();
+      return reloadDetail("已保存到云端。");
+    },true).finally(()=>{ if (draft === editing && !editing.locked) lockFields(false); });
+  };
+  $("discard").onclick = $("closeEditor").onclick = () => {
+    if (pending || !draft) return;
+    if ((draft.dirty || draft.picks.size) && !window.confirm("放弃本次计划修改？")) return;
+    clearEditor();
+  };
+  $("editor").oncancel = event => { event.preventDefault(); $("closeEditor").onclick(); };
   const actions = {
     issue:["签发授权码","仅限新设备。ID 可用 1 至 48 位小写字母、数字和连字符。如已有有效授权码，请先撤销。"],
     revoke:["撤销授权码","此授权码将立即失效，无法再用于注册设备。"],
@@ -488,6 +941,7 @@ export const js = String.raw`
   const hash = async value => hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));
   function openAction(type,item) {
     if (pending || expired() || (!token && !remembered)) return;
+    if (selected && (stale || unsaved())) return invalid("note","请先保存设备备注或完成新增账号。");
     if (type === "reset" && !globalThis.crypto?.subtle)
       return text("detailMessage","当前环境不支持安全重置，请使用 HTTPS。");
     const [title,hint] = actions[type];
@@ -565,7 +1019,9 @@ export const js = String.raw`
   for (const id of dialogs) {
     const close = () => {
       if (!pending && operation?.logout) return exit(errors[401]);
-      if (!pending) (id === "action" ? clearAction : clearDetail)();
+      if (pending) return;
+      if (id === "detail" && unsaved() && !window.confirm("放弃未保存的修改并关闭详情？")) return;
+      (id === "action" ? clearAction : clearDetail)();
     };
     $(id).oncancel = event => { event.preventDefault(); close(); };
     if (id === "action") $("closeAction").onclick = $("cancel").onclick = close;
@@ -593,7 +1049,7 @@ header .wrap{height:72px}
 button,input{font:inherit;border-radius:9px;border:1px solid #cddaea;background:white;color:inherit;min-height:42px;padding:8px 14px;min-width:0}
 button{font-size:14px;cursor:pointer;justify-content:center;white-space:nowrap;font-weight:600}
 button:hover{border-color:#8ab1ef;color:var(--blue);background:#f3f8ff}
-button:disabled{opacity:.6;cursor:progress}
+button:disabled{opacity:.58;cursor:not-allowed}
 .primary{background:var(--blue);color:white;border-color:transparent}
 .primary:hover{color:white;background:#1149ad}
 .danger{color:#b82f3d;background:#fff9f9;border-color:#f1c6ca}
@@ -602,8 +1058,9 @@ input{width:100%}input[type=checkbox]{width:18px;height:18px;min-height:auto;acc
 :focus-visible{outline:3px solid #81b2fc;outline-offset:2px}
 label{display:block;margin:18px 0 7px;font-size:14px;font-weight:600}
 .message:not(:empty){padding:11px 14px;border-radius:9px;background:#fff4de;color:#80450c;margin:15px 0;overflow-wrap:anywhere}
+.message.working:not(:empty){background:#edf4ff;color:#144da0}
 .message.success:not(:empty){background:#e3f8f2;color:var(--green)}
-.card,#login,.stats>div{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 5px 15px #143c6606}
+.card,#login,.stats>button{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 5px 15px #143c6606}
 #login{display:grid;grid-template-columns:1fr 1fr;width:min(940px,100%);margin:clamp(36px,14vh,150px) auto 36px;overflow:hidden;box-shadow:0 22px 85px #1639640e}
 .welcome,.access{padding:clamp(28px,4vw,56px);display:flex;flex-direction:column;justify-content:center}
 .welcome{background:radial-gradient(ellipse at left top,#e0f9f4,transparent 70%),linear-gradient(135deg,#f4fbff,#e5efff);text-align:center}
@@ -626,14 +1083,21 @@ label{display:block;margin:18px 0 7px;font-size:14px;font-weight:600}
 .title,.heading,.pairing{justify-content:space-between;flex-wrap:wrap}
 .title p{margin-top:4px;overflow-wrap:anywhere}.title>div{min-width:0}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:24px 0}
-.stats>div{display:grid;grid-template-columns:auto 1fr;column-gap:16px;align-items:center;padding:20px 24px;font-size:14px;color:var(--muted)}
+.stats>button[aria-pressed=true]{background:#f5f9ff;border-color:#6299e8;box-shadow:inset 0 0 0 1px #6299e8}
+.stats>button:hover{border-color:#6299e8}
+.stats>button{display:grid;text-align:left;row-gap:2px;grid-template-columns:auto 1fr;column-gap:16px;align-items:center;padding:20px 24px;font-size:14px;color:var(--muted)}
 .stats strong{font-size:29px;color:#132e52;line-height:1.3}
 .stats svg{grid-row:span 2;width:46px;height:46px;padding:11px;border-radius:13px;color:var(--blue);background:#edf4ff}
-.stats div:nth-child(2) svg{color:var(--green);background:#def8f2}
-.stats div:last-child svg{color:#855617;background:#fff4dc}
+.stats button:nth-child(2) svg{color:var(--green);background:#def8f2}
+.stats button:last-child svg{color:#855617;background:#fff4dc}
 .card{margin-top:20px;overflow:hidden}
 .heading,.entry,.legend,.foot{padding:18px 24px}
 .heading h2{font-size:18px}
+#deviceCount,#queueCount{display:inline-block;font-size:13px;background:#eef4fa;border-radius:6px;padding:1px 7px;color:var(--muted);vertical-align:middle}
+.lag{color:#83541d}.synced{color:var(--green)}
+.title code{user-select:all}
+.entry>div{min-width:0}.entry small{unicode-bidi:isolate}
+.time,.version,.schedule{font-variant-numeric:tabular-nums}
 #search{max-width:320px}
 .grid{display:grid;grid-template-columns:minmax(0,1.6fr) 1fr 1.5fr 1.2fr 88px;align-items:center;gap:12px}
 .legend{background:#f5f8fc;font-size:13px;color:var(--muted);padding-block:11px}
@@ -651,28 +1115,108 @@ dialog .heading{border-bottom:1px solid var(--line)}
 dialog .heading button{padding:6px;min-height:32px;border:none}
 .content{padding:20px 24px}
 .identifier{display:block;margin-bottom:6px}.identifier:empty{display:none}
-#accountTools .row{margin-top:12px}
+#detail{width:min(950px,96%);max-height:94dvh}
+#detail[open]{display:flex;flex-direction:column;overflow:hidden}
+#detail>.heading,#detail>.foot{flex:none;padding-block:13px}
+#detail>.heading h2{margin-right:auto}
+#refreshPlan{color:var(--blue);padding-inline:10px;background:#eff6ff}
+#detailMessage:not(:empty){margin:0;border-radius:0;padding:10px 24px;max-height:24vh;overflow:auto;flex:none}
+.detailBody{display:grid;grid-template-columns:290px minmax(0,1fr);overflow:auto;overscroll-behavior:contain;align-content:start}
+.detailBody>aside{background:#f7fafe;border-right:1px solid var(--line)}
+.detailBody>aside,.plans{padding:20px 24px;min-width:0}
+#info,#plan,#accountCount{font-size:14px}
+#info span{display:block;white-space:nowrap;font-variant-numeric:tabular-nums}
+#syncState{margin-top:6px}
+#saveNote{width:100%;margin-top:9px;color:var(--blue)}
+#note{font-size:14px}
+.queued,.receipt{justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
+.queued small{font-size:12px}
+.queued button{padding:4px 10px;min-height:34px}
+.planHeading,.monthBar,.pickInfo{justify-content:space-between}
+.planHeading h3{margin:0;font-size:18px}
+#unavailable:not(:empty){background:#fff5df;color:#71440a;border-radius:9px;padding:10px;margin-top:12px;font-size:14px}
+#accountForm{padding:16px;border:1px solid #c2dcfa;border-radius:12px;margin-top:12px;background:#f6faff}
+#accountForm p{font-size:14px;color:#23466d}
+#accountForm p:last-of-type{margin-top:14px}
+#fingerprint{font-weight:600;user-select:all;letter-spacing:.03em}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
+.fields label,.verifyKey{margin:12px 0 4px}
+.verifyKey{cursor:pointer}.verifyKey input{flex:none;margin:0}
+#showPassword{min-width:54px;padding-inline:9px}
+.actions{justify-content:flex-end;margin-top:12px}
+#accountTools .row{margin:16px 0 10px}
+#accountTools label{margin:0;white-space:nowrap}
+#accountSearch::-webkit-search-cancel-button{appearance:none}
+.schedule{flex-wrap:wrap;gap:6px 14px;margin:8px 0;color:#355071}
+.account .suffix{font-size:15px;letter-spacing:.04em;padding:2px 8px;background:#edf3fc;border-radius:5px;margin:0}
+.account details{margin-top:8px}
+.account details summary{width:fit-content}
+.account summary:focus-visible{border-radius:4px}
 #accountCount:not(:empty){margin-top:8px}
-.account{padding:12px;background:#f5f8fc;border-radius:10px;margin-top:8px;font-size:14px}
+.account{padding:15px 16px;background:#fff;border:1px solid var(--line);border-radius:12px;margin-top:12px;font-size:14px}
 .accountHeading{justify-content:space-between;align-items:flex-start;margin-bottom:4px}
 .accountName{min-width:0;unicode-bidi:isolate;font-size:16px}
 .accountIndex{flex:none;color:var(--blue);background:#e4efff;border-radius:6px;font-size:13px;padding:2px 8px}
 .account summary{cursor:pointer;color:var(--blue);font-size:14px;padding-top:6px}
 .account code{display:block;user-select:all;margin-top:5px;font-size:13px}
+.editButton{float:right;margin-top:4px;min-height:34px;color:var(--blue);padding:4px 12px}
+#editor{width:min(570px,96%);max-height:96dvh}
+#editor .content{padding-block:14px}
+#editor>.heading{position:sticky;top:0;background:white;z-index:1}
+#editor .foot{position:sticky;bottom:0;background:white;padding-block:12px}
+#editName{unicode-bidi:isolate;font-size:17px}.settings>div{flex:1;min-width:0}.settings label{margin:10px 0 4px}
+#mode{width:100%;font:inherit;color:inherit;border:1px solid #cddaea;border-radius:9px;min-height:42px;padding:6px;background:white}
+#modeHelp,#preview,.pickInfo{font-size:13px}#modeHelp,#preview{margin-top:10px}
+.monthBar{margin:10px 0 6px}.monthBar button{font-size:21px;min-height:34px;padding:0 15px}
+.calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}
+.week{font-size:12px;color:var(--muted);margin-bottom:4px}
+.calendar button{display:block;padding:3px 0;line-height:1.3;min-height:45px;font-variant-numeric:tabular-nums}
+.calendar small{color:inherit;min-height:14px;font-weight:400;font-size:11px}
+.calendar [aria-current]{border:2px solid var(--blue)}
+.calendar .planned{background:#def6ee;color:#066a5d;border-color:#b8e4d5}
+.calendar .picked{background:var(--blue);color:white;border-color:var(--blue)}
+#editor button:disabled{cursor:default;opacity:.43}.calendar button:disabled{border-color:transparent;background:white}
+.batch{flex-wrap:wrap;gap:6px}.batch input{flex:1 1 105px;width:auto;min-width:105px;padding:5px}
+.batch button,.pickInfo button{padding:6px 9px}.pickInfo{color:var(--blue)}
+#preview{color:#254b73;background:#f1f6fd;padding:8px 12px;border-radius:8px}
+.pickInfo button{min-height:36px}
+@media(max-width:410px){.calendar{gap:2px}.calendar small{font-size:10px}.batch button{padding-inline:7px;font-size:13px}.batch input{font-size:14px}}
 .foot{justify-content:flex-end;border-top:1px solid var(--line);flex-wrap:wrap}
 @media(max-width:850px){
   #login{grid-template-columns:1fr;max-width:490px;margin-top:24px}
   .art{width:170px;margin-bottom:8px}.welcome,.access{padding:26px}
   .welcome h1,.access h2,h1{font-size:23px}
-  .stats>div{padding:14px;display:block}.stats svg{display:none}.stats strong{display:block}
+  .stats>button{padding:14px;display:block}.stats svg{display:none}.stats strong{display:block}
   .grid{grid-template-columns:minmax(0,1fr) auto;gap:9px}.legend{display:none}
   .time,.version{grid-column:1/-1}.time:before{content:"最近联系（北京时间）　"}.version:before{content:"已应用 / 云端版本　"}
   .badge,.link{justify-self:end}.link{grid-column:2;grid-row:4;padding:0;min-height:30px}.version{grid-row:4;grid-column:1}
 }
+@media(max-width:760px){
+  .detailBody{display:block}
+  .detailBody>aside{border:0;border-bottom:1px solid var(--line)}
+  .detailBody>aside,.plans{padding:16px}
+  #queue,#receipts{max-height:175px;overflow:auto}
+  #info{margin-bottom:8px}
+  .noteEditor{display:flex;align-items:center;gap:8px}
+  #note{flex:1}
+  #saveNote{width:88px;padding-inline:5px;margin:0}
+  aside label{margin-top:8px}
+}
 @media(max-width:540px){
+  #detail{width:100%;height:100%;max-height:100dvh;border-radius:0}
+  #detailMessage:not(:empty){padding:9px 15px}
+  #detail>.heading,#detail>.foot{padding-block:10px}
+  .fields{grid-template-columns:minmax(0,1fr)}
+  .planHeading{margin-bottom:6px}
+  #note{font-size:16px}
+  .account{padding:12px}
+  #accountForm{padding:12px}
+  .calendar button{font-size:13px}
+  #editor .heading{padding-block:8px}
+  .verifyKey{margin-bottom:0}
   body{font-size:14px}.sub{display:none}.brand{font-size:16px}.mark{width:32px;height:32px}header .wrap{height:60px}
   #panel{padding-top:22px}.title .row{width:100%}.title button{flex:1}
-  .stats{gap:7px;margin:18px 0}.stats>div{padding:12px;font-size:13px}.stats strong{font-size:24px}
+  .stats{gap:7px;margin:18px 0}.stats>button{padding:10px 6px;text-align:center;font-size:13px}.stats strong{font-size:24px}
   .heading,.entry,.content,.foot{padding:15px}.foot{gap:6px}button{padding:8px 10px}
   #search{max-width:none}.time:before{content:"最近联系（北京） "}.pairing span{order:3;width:100%}
   .welcome{padding:16px}.welcome p{display:none}.access{padding:21px}.art{width:140px}

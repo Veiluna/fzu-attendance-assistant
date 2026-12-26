@@ -55,3 +55,30 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   expires_at INTEGER NOT NULL CHECK (typeof(expires_at) = 'integer' AND expires_at >= 0)
 );
 CREATE INDEX IF NOT EXISTS admin_sessions_expiry ON admin_sessions(expires_at);
+
+-- Encrypted account delivery (1.6.0). No login or password columns.
+CREATE TABLE IF NOT EXISTS device_delivery (
+  device_id TEXT PRIMARY KEY NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  time_edit INTEGER NOT NULL DEFAULT 0 CHECK (time_edit IN (0,1)),
+  modulus TEXT NOT NULL DEFAULT '',
+  kid TEXT NOT NULL DEFAULT '',
+  suffixes TEXT NOT NULL DEFAULT '{}',
+  queue TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TRIGGER IF NOT EXISTS new_device_delivery AFTER INSERT ON devices
+BEGIN
+  INSERT INTO device_delivery(device_id) VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS remove_device_delivery AFTER DELETE ON devices
+BEGIN
+  DELETE FROM device_delivery WHERE device_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS clear_device_delivery AFTER UPDATE OF device_hash, agent_hash ON devices
+BEGIN
+  UPDATE device_delivery SET time_edit=0,modulus='',kid='',suffixes='{}',queue='[]' WHERE device_id=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS guard_device_delivery AFTER UPDATE ON device_delivery
+BEGIN
+  UPDATE device_admin SET generation=lower(hex(randomblob(16))) WHERE device_id=NEW.device_id;
+END;
+INSERT OR IGNORE INTO device_delivery(device_id) SELECT id FROM devices;

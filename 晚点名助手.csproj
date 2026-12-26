@@ -22,6 +22,8 @@
     <Compile Include="src\Dashboard.cs" /><Compile Include="src\AccountStore.cs" /><Compile Include="src\ApiBackend.cs" />
     <Compile Include="src\UpdateClient.cs" /><Compile Include="src\Standalone.cs" />
     <Compile Include="src\RunLog.cs" />
+    <Compile Include="src\AccountDelivery.cs" />
+    <Compile Include="src\LogReader.cs" /><Compile Include="src\DashboardLogs.cs" />
     <EmbeddedResource Include="src\DeviceWindow.xaml"><LogicalName>FzuAttendance.DeviceWindow.xaml</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="docs\cloud-openapi.json"><LogicalName>FzuAttendance.CloudOpenApi.json</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="src\Ui.xaml"><LogicalName>FzuAttendance.Ui.xaml</LogicalName></EmbeddedResource>

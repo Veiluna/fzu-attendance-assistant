@@ -597,3 +597,248 @@ test("备注映射单独按 UTF-8 限 30 KiB，不占原计划 96 KiB 配额", a
   assert.equal((await sync(1, false, plan, labels)).status, 413);
   assert.equal((await get()).result.revision, 1);
 });
+
+const schedule = {time:"21:05", activate:true};
+function paused() {
+  const p = sample();
+  p.accounts[0].enabled = false;
+  return p;
+}
+
+test("1.5.2 关闭的账号只上传一次，跨日全靠设备同步启停，非指定日保持关闭", async t => {
+  const {sync,write,get} = api(t);
+  const initial = paused();
+  initial.accounts.push({...initial.accounts[0],id:"f".repeat(32),plans:{}});
+  await sync(0,false,initial,{[aid]:"测试"});
+  let reply = await write(day,1,schedule);
+  assert.equal(reply.status,200);
+  assert.deepEqual(reply.result.plan.accounts[0].scheduledDates,["2028-02-29"]);
+  assert.equal(reply.result.plan.accounts[0].enabled,false);
+  assert.equal((await write(day,2,schedule)).result.revision,2);
+  const second = account + "/plans/2028-03-01";
+  assert.equal((await write(second,2,{...schedule,time:"22:15"})).result.revision,3);
+  let v = (await sync(1,false,initial)).result;
+  assert.deepEqual(Object.keys(v.plan.accounts[0]),["id","enabled","time","plans"]);
+  assert.equal(v.plan.accounts[0].enabled,false);
+  assert.equal((await sync(3,false,v.plan)).result.revision,3);
+  assert.equal((await get()).result.appliedRevision,3);
+  // 无 Agent/QQ 请求，完全模拟现有设备的 POST /sync。
+  for (const [i,expected] of [true,true,false,false].entries()) {
+    t.mock.timers.tick(i ? 86400000 : 1000);
+    const prev = v.revision;
+    v = (await sync(prev,false,v.plan)).result;
+    assert.equal(v.plan.accounts[0].enabled,expected);
+    assert.equal(v.plan.accounts[1].enabled,false);
+    assert.equal(v.revision,prev + (i===0 || i===2 ? 1 : 0));
+    assert.deepEqual((await sync(v.revision,false,v.plan)).result,v);
+  }
+  const final = (await get()).result;
+  assert.equal(final.appliedRevision,final.revision);
+  assert.deepEqual(final.plan.accounts[0],{...initial.accounts[0],label:"测试"});
+});
+
+test("当天上传立即启用，取消最后一个日期立即停用，旧协议不改变暂停状态",async t=>{
+  const {sync,write,get}=api(t);
+  const today=account+"/plans/2028-02-28";
+  await sync(0,false,paused());
+  await write(today,1,{time:"21:05"});
+  assert.equal((await get()).result.plan.accounts[0].enabled,false);
+  assert.equal((await write(today,2,schedule)).result.plan.accounts[0].enabled,true);
+  assert.equal((await write(today,3,{skip:true})).result.plan.accounts[0].enabled,false);
+  await write(today,4,schedule);
+  assert.deepEqual((await write(today,5,undefined,"DELETE")).result.plan,paused());
+  assert.equal((await write(day,6,{time:"21:00",activate:false})).status,400);
+  assert.equal((await write(day,6,{skip:true,activate:true})).status,400);
+  assert.equal((await write(day,5,schedule)).status,409);
+});
+test("日常开启、总暂停、账号明确停止与单日请求互不混淆",async t=>{
+  const {sync,write}=api(t);
+  await sync();
+  const daily=(await write(day,1,schedule)).result;
+  assert.deepEqual(daily.plan,sample({"2028-02-29":"21:05"}));
+  await write(account+"/automation",2,{enabled:false});
+  await write(day,3,schedule);
+  await write("/automation",4,{enabled:false});
+  t.mock.timers.tick(1000);
+  const pulled=(await sync(1,false,sample())).result;
+  assert.equal(pulled.plan.enabled,false);
+  const v=(await sync(pulled.revision,false,pulled.plan)).result;
+  assert.equal(v.plan.enabled,false);
+  assert.equal(v.plan.accounts[0].enabled,true);
+  const stop=(await write(account+"/automation",v.revision,{enabled:false})).result;
+  assert.equal(stop.plan.accounts[0].scheduledDates,undefined);
+  assert.equal(stop.plan.accounts[0].enabled,false);
+  assert.equal((await sync(v.revision,false,v.plan)).result.plan.accounts[0].enabled,false);
+});
+test("客户端改名保留日期授权，手动暂停优先，旧版设备不能自行伪造授权",async t=>{
+  const {sync,write,get}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  let v=(await sync(1,false,paused())).result;
+  v=(await sync(v.revision,false,v.plan,{[aid]:"新名字"})).result;
+  assert.deepEqual((await get()).result.plan.accounts[0].scheduledDates,["2028-02-29"]);
+  t.mock.timers.tick(1000);
+  v=(await sync(v.revision,false,v.plan)).result;
+  assert.equal(v.plan.accounts[0].enabled,true);
+  v.plan.accounts[0].enabled=false;
+  v=(await sync(v.revision,true,v.plan)).result;
+  assert.equal(v.plan.accounts[0].enabled,false);
+  assert.equal((await get()).result.plan.accounts[0].scheduledDates,undefined);
+  v.plan.accounts[0].scheduledDates=["2028-02-29"];
+  assert.equal((await sync(v.revision,true,v.plan)).status,400);
+});
+
+test("设备离线跨日，读计划不留无效的过期授权，不伪造设备收到新开关",async t=>{
+  const {sync,write,get}=api(t);
+  await sync(0,false,paused());
+  const old=(await write(account+"/plans/2028-02-28",1,schedule)).result;
+  assert.equal(old.plan.accounts[0].enabled,true);
+  const deviceView=(await sync(1,false,paused())).result;
+  await sync(deviceView.revision,false,deviceView.plan);
+  t.mock.timers.tick(1000);
+  const now=(await get()).result;
+  assert.deepEqual(now.plan,paused());
+  assert.equal(now.awaitingSync,true);
+  const updated=(await sync(2,false,deviceView.plan)).result;
+  assert.equal(updated.revision,3);
+  assert.deepEqual(updated.plan,paused());
+  assert.equal((await get()).result.appliedRevision,2);
+});
+test("仅改时不隐式授权其他日期，跨日同步与暂停竞争不复活授权",async t=>{
+  const {sync,write,get,DB}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  await write(account+"/plans/2028-03-01",2,{time:"22:15"});
+  const local=(await sync(1,false,paused())).result;
+  t.mock.timers.tick(1000);
+  DB.beforeWrite=async()=>{assert.equal((await write(account+"/automation",3,{enabled:false})).status,200);};
+  const v=(await sync(3,false,local.plan)).result;
+  assert.equal(v.plan.accounts[0].enabled,false);
+  assert.equal((await get()).result.plan.accounts[0].scheduledDates,undefined);
+  t.mock.timers.tick(86400000);
+  assert.equal((await sync(v.revision,false,v.plan)).result.plan.accounts[0].enabled,false);
+});
+
+test("设备跨日同时编辑默认时间时，先确认本地编辑再下发当天开关，允许丢响应重试",async t=>{
+  const {sync,write,get}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  let v=(await sync(1,false,paused())).result;
+  for(const active of [true,false]){
+    t.mock.timers.tick(active?1000:86400000);
+    // Windows 1.5.2 只上报当天及未来的计划。
+    if (!active) v.plan.accounts[0].plans={};
+    v.plan.accounts[0].time=active?"21:35":"22:55";
+    const pushed=await sync(v.revision,true,v.plan);
+    assert.deepEqual(pushed.result.plan,v.plan);
+    assert.deepEqual(await sync(v.revision,true,v.plan),pushed);
+    assert.equal((await get()).result.awaitingSync,true);
+    v=(await sync(pushed.result.revision,false,pushed.result.plan)).result;
+    assert.equal(v.plan.accounts[0].enabled,active);
+    assert.equal(v.revision,pushed.result.revision+1);
+    assert.deepEqual((await sync(v.revision,false,v.plan)).result,v);
+  }
+});
+test("设备在临时启用期间手工删掉最后一个日期，下一轮关闭而非变成每日签到",async t=>{
+  const {sync,write,get}=api(t);
+  await sync(0,false,paused());
+  await write(account+"/plans/2028-02-28",1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  v.plan.accounts[0].plans={};
+  const changed=await sync(v.revision,true,v.plan);
+  assert.deepEqual(changed.result.plan,v.plan);
+  assert.deepEqual((await get()).result.plan,paused());
+  assert.deepEqual((await sync(changed.result.revision,false,v.plan)).result.plan,paused());
+});
+
+test("账号 ID 仅变更大小写不能将临时开启改成永久开启",async t=>{
+  const {sync,write}=api(t);
+  await sync(0,false,paused());
+  await write(account+"/plans/2028-02-28",1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  v.plan.accounts[0].id=aid.toUpperCase();
+  const changed=await sync(v.revision,true,v.plan);
+  t.mock.timers.tick(1000);
+  assert.equal((await sync(changed.result.revision,false,v.plan)).result.plan.accounts[0].enabled,false);
+});
+test("午夜前的旧同步不能在条件写重试时回滚新一天的开关",async t=>{
+  const {sync,write,get,DB}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  DB.beforeWrite=async()=>{
+    t.mock.timers.tick(1000);
+    assert.equal((await sync(v.revision,false,v.plan)).result.revision,3);
+  };
+  await sync(v.revision,false,v.plan);
+  assert.equal((await get()).result.revision,3);
+  assert.equal((await get()).result.plan.accounts[0].enabled,true);
+});
+
+test("跨日编辑响应丢失后，迟到的旧同步不能抢先切换账号开关",async t=>{
+  const {sync,write,DB}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  const edited=structuredClone(v.plan);
+  edited.accounts[0].time="22:10";
+  t.mock.timers.tick(1000);
+  DB.beforeWrite=async()=>{assert.equal((await sync(2,true,edited)).result.revision,3);};
+  const stale=await sync(2,false,v.plan);
+  assert.equal(stale.status,503);
+  assert.equal(stale.result.error,"retry_sync");
+  const recovered=await sync(2,true,edited);
+  assert.deepEqual(recovered.result,{revision:3,plan:edited});
+  assert.equal((await sync(3,false,edited)).result.plan.accounts[0].enabled,true);
+});
+test("临时开关必须为随后关闭预留 96 KiB 设备计划容量",async t=>{
+  const {sync,write,get}=api(t);
+  await sync(0,false,paused());
+  await write(account+"/plans/2028-02-28",1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  const a=v.plan.accounts[0];
+  a.plans={};
+  const size=96*1024;
+  const n=size-JSON.stringify(v.plan).length+1;
+  const skips=(21-n%21)%21;
+  const count=(n+skips)/21;
+  for(let i=0;i<count;i++) a.plans[new Date(Date.UTC(2029,0,i+1)).toISOString().slice(0,10)]=i<skips?"skip":"21:45";
+  assert.equal(JSON.stringify(v.plan).length,size);
+  assert.equal((await sync(v.revision,true,v.plan)).status,413);
+  assert.equal((await get()).status,200);
+});
+
+test("设备错过整个临时日期，首次上线必须直接得到关闭状态",async t=>{
+  const {sync,write}=api(t);
+  const local=paused();
+  await sync(0,false,local);
+  const date=account+"/plans/2028-02-28";
+  assert.equal((await write(date,1,schedule)).result.plan.accounts[0].enabled,true);
+  t.mock.timers.tick(22*3600000);
+  const first=await sync(1,false,local);
+  assert.equal(first.status,200);
+  assert.deepEqual(first.result.plan,paused());
+  assert.equal(first.result.revision,3);
+});
+
+test("设备编辑未确认时，过期冲突和 Agent 请求不提前切换指定日期",async t=>{
+  const {sync,write,get,db}=api(t);
+  await sync(0,false,paused());
+  await write(day,1,schedule);
+  const v=(await sync(1,false,paused())).result;
+  const edited=structuredClone(v.plan);
+  edited.accounts[0].time="22:10";
+  t.mock.timers.tick(1000);
+  await sync(2,true,edited);
+  const snapshot=()=>db.prepare("SELECT revision,plan FROM devices").get();
+  const awaited=snapshot();
+  assert.equal(JSON.parse(awaited.plan).confirmEdit,true);
+  assert.equal((await sync(2,true,v.plan)).status,409);
+  assert.deepEqual(snapshot(),awaited);
+  assert.equal((await get()).result.awaitingSync,true);
+  assert.equal((await write("/automation",3,{enabled:false})).status,409);
+  assert.equal((await write(day,3,undefined,"DELETE")).status,409);
+  assert.deepEqual(snapshot(),awaited);
+  assert.deepEqual((await sync(2,true,edited)).result,{revision:3,plan:edited});
+  assert.equal((await sync(3,false,edited)).result.plan.accounts[0].enabled,true);
+});

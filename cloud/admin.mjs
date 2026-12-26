@@ -1,4 +1,5 @@
 import { html, css, js } from "./admin-ui.mjs";
+import { deliveryView, queueAccount } from "./delivery.mjs";
 
 const resources = new Map([
   ["/admin", ["text/html", html]], ["/admin/", ["text/html", html]],
@@ -10,7 +11,7 @@ const headers = {
   "Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
 };
-const route = /^\/admin\/api\/devices\/([a-z0-9-]{1,48})(?:\/(note|disable|enable|reset|delete))?$/;
+const route = /^\/admin\/api\/devices\/([a-z0-9-]{1,48})(?:\/(note|disable|enable|reset|delete|plan|accounts|cancel-account))?$/;
 const revoke = /^\/admin\/api\/codes\/([a-z0-9-]{1,48})\/revoke$/;
 const columns = "d.id, d.revision, d.applied_revision, d.last_seen, a.note, a.disabled, a.generation";
 const joined = " FROM devices d JOIN device_admin a ON d.id=a.device_id";
@@ -40,7 +41,7 @@ function readSession(request) {
 }
 
 export async function admin(request, url, env, tools) {
-  const {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, storedPlan} = tools;
+  const {reply, fail, check, fields, readJson, bearerHash, hexKey, tokenHash, displayPlan, editAccount, beijingDay} = tools;
   const path = url.pathname, get = request.method === "GET", db = env.DB;
   if (resources.has(path)) {
     if (!get) fail(405, "method_not_allowed");
@@ -111,10 +112,12 @@ export async function admin(request, url, env, tools) {
   }
   const match = route.exec(path);
   if (get && match && !match[2]) {
-    const row = await db.prepare("SELECT " + columns + ",d.plan" + joined + " WHERE d.id=?").bind(match[1]).first();
+    const row = await db.prepare("SELECT " + columns + ",d.plan,m.*" + joined +
+      " JOIN device_delivery m ON d.id=m.device_id WHERE d.id=?").bind(match[1]).first();
     if (!row) fail(404,"not_found");
-    const today = new Date(Date.now()+8*3600000).toISOString().slice(0,10);
-    return reply({device:describe(row), plan:row.revision ? storedPlan(row,today) : null});
+    const today = beijingDay(Date.now());
+    return reply(deliveryView(row,{device:describe(row), today, ...(row.time_edit === 1 ? {canEditTime:true} : {}),
+      ...(row.revision ? displayPlan(row,today) : {plan:null})}));
   }
   if (request.method !== "POST") fail(405,"method_not_allowed");
   const body = await readJson(request);
@@ -146,7 +149,9 @@ export async function admin(request, url, env, tools) {
   }
   if (!match || !match[2]) fail(404,"not_found");
   const [,id,action] = match;
-  const args = {note:["note"], disable:[], enable:[], delete:["confirm"], reset:["confirm","deviceHash","agentHash"]};
+  const args = {note:["note"], disable:[], enable:[], delete:["confirm"], reset:["confirm","deviceHash","agentHash"],
+    accounts:["id","kid","envelope"], "cancel-account":["id"],
+    plan:["today","accountId","mode","time","plans","scheduledDates"]};
   fields(body,"stamp",...args[action]);
   check(typeof body.stamp === "string" && /^[0-9a-f]{32}\.[0-9]{1,16}$/.test(body.stamp));
   const [generation, rev] = body.stamp.split(".");
@@ -155,7 +160,18 @@ export async function admin(request, url, env, tools) {
   // The generation changes on admin edits, credential rotation and device recreation.
   // Check both generation and plan revision inside the mutation, never just on page load.
   let result;
-  if (action === "delete" || action === "reset") {
+  if (action === "accounts" || action === "cancel-account") {
+    result = await queueAccount(db,mutate,action,id,revision,generation,body,tools);
+  } else if (action === "plan") {
+    const where = " WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM device_admin WHERE device_id=devices.id AND generation=? AND disabled=0)";
+    const row = await db.prepare("SELECT plan,(SELECT time_edit FROM device_delivery WHERE device_id=devices.id) AS time_edit FROM devices" +
+      where).bind(id,revision,generation).first();
+    if (!row || !revision || body.today !== beijingDay(Date.now())) stale();
+    const {text,changed} = editAccount(row,body.today,body);
+    // 写入时再次核验会话、日期和版本，同一批日期只推进一次版本。
+    result = await mutate("UPDATE devices SET plan=?, revision=revision+?" + where +
+      " AND date('now','+8 hours')=?","revision",text,Number(changed),id,revision,generation,body.today);
+  } else if (action === "delete" || action === "reset") {
     check(body.confirm === id);
     const where = " WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM device_admin WHERE device_id=devices.id AND generation=?)";
     if (action === "delete") {

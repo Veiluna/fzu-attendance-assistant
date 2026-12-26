@@ -20,9 +20,28 @@ console.log = (_stamp, text) => {
     else if (text.startsWith('[geo] 当前不在签到时间窗')) observations.push('geo=SKIP');
   } catch { /* 诊断不可影响接口 */ }
 };
+// 只解释原流程已经取得的状态。已签和处理中都沿用上游的成功判据。
+function existing(status, created, probe) {
+  if (status === 'PROCESSING')
+    return [probe ? 'PROBE_PENDING' : 'PROCESSING', '服务器正在处理签到，本次未重复提交。'];
+  const today = new Date(Date.now() + 8*3600000).toISOString().slice(0,10);
+  if (typeof created === 'string' && created.slice(0,10) === today &&
+      /^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:\+08:00)?)?$/.test(created))
+    return [probe ? 'PROBE_TODAY' : 'ALREADY_TODAY', '今天已签到，本次未重复提交。'];
+  return [probe ? 'PROBE_EXISTING' : 'ALREADY', '服务器已有签到记录，日期未确认为今天。本次未提交。'];
+}
+function successFeedback(result) {
+  if (result.already) {
+    if (result.seen === 'SUCCESS' || result.seen === 'PROCESSING') return existing(result.seen, result.created, false);
+    return ['AMBIGUOUS', '接口按成功处理，无法确认本次是否新增签到。'];
+  }
+  if (result.verified === 'PROCESSING') return ['SUBMIT_PENDING', '本次签到已提交，服务器仍在处理。'];
+  if (!Object.hasOwn(result,'verified')) return ['SUBMITTED', '本次提交接口返回成功。'];
+  if (result.verified !== 'SUCCESS') return ['SUBMIT_UNCONFIRMED', '提交接口返回成功，复查未确认签到结果。'];
+  return ['SUBMITTED', '本次提交签到成功。'];
+}
 function outcome(result) {
   switch (result.kind) {
-    case 'success': return result.already ? 'ALREADY' : 'SUBMITTED';
     case 'no-plan': return 'NO_PLAN';
     case 'not-open': return 'NOT_OPEN';
     case 'window-ended': return 'ENDED';
@@ -106,13 +125,19 @@ global.fzuSmsInput.close = () => {};
   if (request.dry) {
     failure = 'PROBE_ERROR';
     const status=await api.init();
-    const confirmed=['SUCCESS','PROCESSING'].includes(status.statusData?.status);
-    emit({success:false,message:confirmed?'接口连接成功，服务器返回已签到或处理中。':'接口连接成功，已读取服务器签到状态。'},confirmed?'PROBE_CONFIRMED':'PROBE_OK');
+    const state = status.statusData?.status;
+    if (state === 'SUCCESS' || state === 'PROCESSING') {
+      const [code, message] = existing(state,status.statusData.createTime,true);
+      emit({success:false,message:'连接正常。'+message},code);
+    } else emit({success:false,message:'接口连接成功，已读取服务器签到状态。'},'PROBE_OK');
     return;
   }
   // 保留原项目 runOnce 对 SUCCESS、PROCESSING、提交响应和复查的判断。
   failure = 'RUN_ERROR';
   const result=await runOnce(cfg,store,{interactive:request.interactive,lng:request.lng,lat:request.lat});
   const success=result.kind==='success';
-  emit({success,message:success?'原项目接口流程返回签到成功。':result.kind==='not-open'?'未到服务器签到时间。':'接口尚未完成签到，请检查服务器时段、位置与登录状态。'},result);
+  if (success) {
+    const [code,message] = successFeedback(result);
+    emit({success,message},code);
+  } else emit({success,message:result.kind==='not-open'?'未到服务器签到时间。':'接口尚未完成签到，请检查服务器时段、位置与登录状态。'},result);
 })().catch(()=>emit({success:false,message:'接口登录或请求失败。请检查账号、密码、网络，必要时点击检查连接完成短信验证。'})).finally(()=>{input.close();process.exit(0);});

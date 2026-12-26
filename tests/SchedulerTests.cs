@@ -127,6 +127,8 @@ static class SchedulerTests {
   Assert(logged[lines.Length].Contains("[EMPTY]")&&logged[lines.Length+1].Contains("[RESULT_UNKNOWN]")&&logged[lines.Length+2].Contains("[RESULT_OK]"),"诊断与业务结果冲突时以原业务结果为准");
   Assert(logged[lines.Length+3].Contains("[PROBE_OK]"),"连接检查的 success=false 不代表连接失败");
   Assert(RunLog.ReadDiagnostic("FZU1 CANCELLED")=="CANCELLED","支持验证码登录取消事件");
+  foreach(string status in new[]{"ALREADY_TODAY","PROCESSING","SUBMIT_PENDING","SUBMIT_UNCONFIRMED","AMBIGUOUS","PROBE_TODAY","PROBE_PENDING","PROBE_EXISTING"})
+   Assert(RunLog.ReadDiagnostic("FZU1 "+status)==status,"识别签到反馈 "+status);
  }
  static async Task UpstreamSchedulingTests(){
   DateTime now=new DateTime(2026,12,21,21,5,0);

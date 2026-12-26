@@ -87,10 +87,11 @@ static class CloudTests {
    int checks=0;
    engine.ApiCheck=(x,dry,interactive,log)=>{checks++;return Task.FromResult(new ApiResult{Success=true});};
    await engine.Tick();await engine.ScheduleSaved(a);Check(checks==0,"自动入口受同步保护");
-   string skip=Store.Json.Serialize(new{revision=2,plan=new{enabled=true,accounts=new[]{new{id=a.Id,enabled=true,time="21:00",plans=new System.Collections.Generic.Dictionary<string,string>{{"2026-12-12","skip"}}}}}});
+   string skip=Store.Json.Serialize(new{revision=2,plan=new{enabled=true,accounts=new[]{new{id=a.Id,enabled=true,time="22:27",plans=new System.Collections.Generic.Dictionary<string,string>{{"2026-12-12","skip"}}}}}});
    sync.Send=(cloud,body)=>Task.FromResult(new CloudResponse(200,skip));
    await sync.Poll("normal");await engine.Tick();
    Check(checks==0&&sync.Ready&&Store.Read().Accounts[0].Plans["2026-12-12"]=="skip","远端计划落盘后才可调度");
+   Check(sync.Ready&&a.Time=="22:27"&&Store.Read().Accounts[0].Time==a.Time,"后台计划的默认时间与版本共同落盘");
    sync.Send=(cloud,body)=>{now=now.AddMinutes(1);return Task.FromResult(new CloudResponse(200,skip));};
    await sync.Poll("normal");Check(!sync.Ready,"跨分钟的旧响应不能执行");
    sync.Send=(cloud,body)=>Task.FromResult(new CloudResponse(200,skip));
