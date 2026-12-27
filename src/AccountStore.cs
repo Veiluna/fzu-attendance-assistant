@@ -13,6 +13,7 @@ public class Account {
  public string Id=Guid.NewGuid().ToString("N");
  public string Label="", ApiAccount="", ApiSecret="", Time="21:05", FixedPosition=DefaultPosition;
  public bool Enabled;
+ public string[] HeldDates;
  public Dictionary<string,string> Plans=new Dictionary<string,string>();
 }
 public class Config {
@@ -29,7 +30,7 @@ public class AccountRemovalException : IOException {
  public bool AccountRemoved { get; private set; }
  internal AccountRemovalException(bool removed,Exception cause) : base(removed?"账号已移除，不会再执行签到；残留数据清理未完成（"+cause.GetType().Name+"），请查看运行日志。":"账号未移除，保存失败（"+cause.GetType().Name+"），请查看运行日志。",cause) { AccountRemoved=removed; }
 }
-internal static class Store {
+internal static partial class Store {
  public static readonly string Dir=AppDomain.CurrentDomain.BaseDirectory;
  public static JavaScriptSerializer Json { get { return new JavaScriptSerializer(); } }
  static readonly Mutex Gate=new Mutex(false,@"Local\FzuAttendanceAssistant.AccountStore.v2");
@@ -39,6 +40,7 @@ internal static class Store {
   "AutoCloseEmulator","ClosePending","ManualEmulator","EmulatorResumeAt"
  };
  static string testRoot;
+ internal static string ViewContext{get{return testRoot??"";}}
  static DateTime logDay=DateTime.MinValue, historyDay=DateTime.MinValue, historyRetryAt=DateTime.MinValue, cleanupRetryAt=DateTime.MinValue;
  static DateTime calendarFirstMonth=DateTime.MinValue,calendarRetryAt=DateTime.MinValue;
  internal static Func<DateTime> Clock=null;
@@ -60,6 +62,10 @@ internal static class Store {
   var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
   foreach(var account in config.Accounts) {
    if(account==null || !ValidId(account.Id) || !ids.Add(account.Id)) throw new InvalidDataException("配置的账号 ID 无效或重复。");
+   if(account.HeldDates!=null){
+    if(account.Enabled)throw new InvalidDataException("待确认的账号不能直接启用。");
+    foreach(var held in account.HeldDates){DateTime day;if(!TryDay(held,out day))throw new InvalidDataException("保留日期无效。");}
+   }
    if(account.Plans==null)throw new InvalidDataException("无效的日期计划。");
    foreach(var plan in account.Plans){
     DateTime date;
@@ -141,6 +147,14 @@ internal static class Store {
   // A complete previous candidate is kept by the reader until the owning file is valid.
   WriteFlushed(temporary,text);
   if(File.Exists(path)) File.Replace(temporary,path,backup?path+".bak":null); else File.Move(temporary,path);
+ }
+ // Fixed-purpose stores never replace settings, history or credentials.
+ internal static void WriteViewData(string name,string text){
+  if(name!="activity.json"&&name!="activity-pending.json"&&name!="preferences.json"&&name!="log-preferences.json")throw new ArgumentException("无效的数据文件名。");
+  string path=FilePath(name);
+  foreach(string p in new[]{path,path+".tmp"})
+   if(File.Exists(p)&&(File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)throw new IOException("文件位置无效。");
+  AtomicWrite(path,text,false);
  }
  static DateTime Month(DateTime day) { return new DateTime(day.Year,day.Month,1); }
  static DateTime ParseCalendar(string text,DateTime current) {
@@ -261,12 +275,34 @@ internal static class Store {
    AtomicWrite(path,SerializeSettingsWithPreservedFields(fields,stored),true);
   } finally { Gate.ReleaseMutex(); }
  }
+ // Reflection can enumerate the same fields in a different order between
+ // dialog open and confirmation. Only object key order may be ignored.
+ internal static bool SameSnapshot(string snapshot,object current){
+  string after=Json.Serialize(current);
+  return snapshot==after||EqualFields(Json.DeserializeObject(snapshot),Json.DeserializeObject(after));
+ }
+ static bool EqualFields(object left,object right){
+  if(System.Object.Equals(left,right))return true;
+  var a=left as Dictionary<string,object>;var b=right as Dictionary<string,object>;
+  if(a!=null&&b!=null){
+   if(a.Count!=b.Count)return false;
+   foreach(var pair in a){
+    object value;
+    if(!b.TryGetValue(pair.Key,out value)||!EqualFields(pair.Value,value))return false;
+   }
+   return true;
+  }
+  var x=left as object[];var y=right as object[];
+  if(x==null||y==null||x.Length!=y.Length)return false;
+  for(int i=0;i<x.Length;i++)if(!EqualFields(x[i],y[i]))return false;
+  return true;
+ }
  static bool SameSchedule(Config live,Config disk){
-  if(disk.AutomationEnabled!=live.AutomationEnabled||disk.Accounts.Count!=live.Accounts.Count||Json.Serialize(live.Cloud)!=Json.Serialize(disk.Cloud))return false;
+  if(disk.AutomationEnabled!=live.AutomationEnabled||disk.Accounts.Count!=live.Accounts.Count||!SameSnapshot(Json.Serialize(live.Cloud),disk.Cloud))return false;
   for(int i=0;i<live.Accounts.Count;i++){
    var a=live.Accounts[i];var b=disk.Accounts[i];
    if(a.Id!=b.Id||a.ApiAccount!=b.ApiAccount||(live.Cloud!=null&&live.Cloud.ShareLabels==true&&a.Label!=b.Label)||a.Enabled!=b.Enabled||a.Time!=b.Time||
-      a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||a.Plans.Count!=b.Plans.Count)return false;
+      a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||Json.Serialize(a.HeldDates)!=Json.Serialize(b.HeldDates)||a.Plans.Count!=b.Plans.Count)return false;
    foreach(var entry in b.Plans){
     string current;
     if(!a.Plans.TryGetValue(entry.Key,out current)||current!=entry.Value)return false;
@@ -287,6 +323,15 @@ internal static class Store {
     fields=saved.Fields;
    }
    fields["Cloud"]=binding;
+   var held=DetachedDates(config,binding);
+   if(held.Count>0){
+    if(plan!=null||added!=null)throw new InvalidDataException();
+    foreach(Dictionary<string,object> row in (object[])fields["Accounts"]){
+     string[] dates;
+     if(!held.TryGetValue((string)row["Id"],out dates))continue;
+     row["Enabled"]=false;row["HeldDates"]=dates;
+    }
+   }
    if(added!=null){
     if(plan!=null||binding==null||added.Enabled||String.IsNullOrEmpty(added.ApiSecret))throw new InvalidDataException();
     var rows=new List<object>((object[])fields["Accounts"]){added};
@@ -298,6 +343,7 @@ internal static class Store {
     var rows=(object[])fields["Accounts"];
     for(int i=0;i<rows.Length;i++){
      var row=(Dictionary<string,object>)rows[i];
+     if(plan.Accounts[i].Enabled||(binding!=null&&binding.Scope!=null&&binding.Scope.ContainsKey(plan.Accounts[i].Id)))row["HeldDates"]=null;
      row["Enabled"]=plan.Accounts[i].Enabled;row["Plans"]=plan.Accounts[i].Plans;row["Time"]=plan.Accounts[i].Time;
     }
    }
@@ -305,7 +351,13 @@ internal static class Store {
    ParseSettings(payload);
    AtomicWrite(path,payload,true);
    bool changedIdentity=config.Cloud==null||binding==null||config.Cloud.ProtectedToken!=binding.ProtectedToken||config.Cloud.ProtectedAgent!=binding.ProtectedAgent||config.Cloud.ProtectedEnrollment!=binding.ProtectedEnrollment||config.Cloud.ShareLabels!=binding.ShareLabels||config.Cloud.LabelDigest!=binding.LabelDigest;
-   if(!changedIdentity)changedIdentity=added!=null||config.Cloud.Delivery!=binding.Delivery;
+   if(!changedIdentity)changedIdentity=added!=null||config.Cloud.Delivery!=binding.Delivery||
+     config.Cloud.ShareReports!=binding.ShareReports||config.Cloud.ReportsPending!=binding.ReportsPending||
+     !SameSnapshot(Json.Serialize(config.Cloud.Scope),binding.Scope);
+   foreach(var a in config.Accounts){
+    string[] dates;
+    if(held.TryGetValue(a.Id,out dates)){a.Enabled=false;a.HeldDates=dates;}
+   }
    config.Cloud=binding;
    if(added!=null){
     if(config.Accounts.Count==0)config.SelectedId=added.Id;
@@ -319,6 +371,7 @@ internal static class Store {
    if(plan!=null){
     config.AutomationEnabled=plan.AutomationEnabled;
     for(int i=0;i<config.Accounts.Count;i++){
+     if(plan.Accounts[i].Enabled||(binding!=null&&binding.Scope!=null&&binding.Scope.ContainsKey(plan.Accounts[i].Id)))config.Accounts[i].HeldDates=null;
      config.Accounts[i].Enabled=plan.Accounts[i].Enabled;
      config.Accounts[i].Time=plan.Accounts[i].Time;
      config.Accounts[i].Plans=plan.Accounts[i].Plans;
@@ -337,7 +390,7 @@ internal static class Store {
    if(account==null)saved.Fields["AutomationEnabled"]=enabled;
    else {
     int index=config.Accounts.IndexOf(account);
-    if(index<0)return false;
+    if(index<0||(plans==null&&enabled&&account.HeldDates!=null))return false;
     var row=(Dictionary<string,object>)((object[])saved.Fields["Accounts"])[index];
     if(plans==null)row["Enabled"]=enabled;
     else row["Plans"]=plans;
@@ -495,6 +548,7 @@ internal static class Store {
  }
  static Exception CleanRemoved(CleanupTask task,Config config) {
   Exception first=null; string settings=FilePath("settings.json");
+  TryCleanup(delegate { LocalActivity.Remove(task.Id); },ref first);
   // Scrub every known settings recovery candidate, even after another item fails.
   TryCleanup(delegate { AtomicWrite(settings+".bak",Json.Serialize(config),false); },ref first);
   foreach(string candidate in Directory.GetFiles(DataDir,"settings.json*")) {
@@ -543,7 +597,7 @@ internal static class Store {
  static volatile int logGeneration;
  internal static int LogGeneration { get { return logGeneration; } }
  internal static void PruneLog(string path,DateTime now) {
-  if(!File.Exists(path)) return; DateTime first=now.Date.AddDays(-6),last=now.Date; var text=new StringBuilder();
+  if(!File.Exists(path)) return; DateTime first=now.Date.AddDays(1-LogPreferences.Load().Days),last=now.Date; var text=new StringBuilder();
   using(var reader=new StreamReader(path,Encoding.UTF8)) { string line; while((line=reader.ReadLine())!=null) { DateTime day; if(line.Length>=11 && line[10]==' ' && TryDay(line.Substring(0,10),out day) && day>=first && day<=last) text.AppendLine(line); } }
   AtomicWrite(path,text.ToString(),false);
   logGeneration++;

@@ -141,7 +141,7 @@ internal sealed class DeviceWindow : Window {
    return Task.FromResult("已导出 OpenAPI 配置，文件不含密钥。");
   });
   Hook("Rotate",delegate{
-   if(!Confirm("确定重新生成设备密钥和 Agent 密钥？\n\n两枚旧密钥将失效。请及时更新 Agent 中保存的密钥。"))return Cancelled();
+   if(!Confirm("确定重新生成设备密钥和 Agent 密钥？\n\n两枚旧密钥将失效。请及时更新 Agent 中保存的密钥。接收账号、共享尾号和结果需重新授权。"))return Cancelled();
    return manager.Rotate();
   });
   Hook("Retry",manager.Retry);
@@ -277,7 +277,9 @@ internal sealed class DeviceWindow : Window {
   string warning=recovering?
    "确定取消恢复并解除本机绑定？\n\n本机会丢弃恢复信息和密钥。如果服务器已经处理请求，可能需要联系管理员才能重新绑定。\n\n":
    "确定解除本机绑定？\n\n";
-  warning+="此操作不撤销云端密钥，也不删除云端记录。本机将保留计划并继续执行。为避免误执行，请先暂停自动签到总开关。";
+  var actual=manager as DeviceManager;
+  warning+=(actual==null?"本机每日计划继续执行，限日期账号暂停。云端记录和密钥保留。":actual.DetachMessage())+
+   "\n如需暂停所有账号，请先关闭自动签到总开关。";
   return Confirm(warning)?Task.FromResult(manager.Unbind()):Cancelled();
  }
  void Hook(string name,Func<Task<string>> operation){

@@ -8,6 +8,8 @@ using System.Text.RegularExpressions;
 namespace FzuAttendance {
 // 绑定与复制共用同一份脱敏文本。旧版日志无结构信息时原样显示，不猜测等级和签到结果。
 internal sealed class LogRow {
+ static readonly Regex Suffix=new Regex(
+  @" · 标识 ([0-9a-f]{12})(?: · 冷却至 ((?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]))?( · 跨日返回，请核对发起日与返回日的记录)?\z");
  static readonly Regex Format=new Regex(
   @"^\[(INFO|WARN|ERROR)\] (?:\[([^\]]+)\] )?(?:\[(账号序号 [0-9?]+)\] \[(操作 [a-f0-9]{8})\] \[([A-Z_]+)\] )?(.*)$");
  public string Text { get; private set; }
@@ -18,8 +20,21 @@ internal sealed class LogRow {
  public string Operation { get; private set; }
  public string Result { get; private set; }
  public string Detail { get; private set; }
+ public string Key { get; private set; }
+ public string Retry { get; private set; }
+ public string Identity { get{return Key==""?Account:"标识 "+Key;} }
+ public LogRow[] Steps {get;private set;}
+ public bool Expanded {get;set;}
+ public bool Multiple {get{return Steps.Length>1;}}
+ public string StepLabel {get{
+  bool previousIssue=Level=="INFO"&&Steps.Any(r=>r.Level=="WARN"||r.Level=="ERROR");
+  return "查看过程（"+Steps.Length+" 条）"+(previousIssue?" · 含异常":"");
+ }}
+ internal string GroupKey {get;private set;}
  internal LogRow(string safe){
   Text=safe;
+  Key=Retry="";
+  Steps=new[]{this};
   bool timed=safe.Length>=20&&safe[13]==':'&&safe[16]==':'&&safe[19]==' ';
   Time=timed?safe.Substring(11,8):"";
   Detail=timed?safe.Substring(20):safe;
@@ -30,6 +45,29 @@ internal sealed class LogRow {
   Operation=match.Groups[4].Value;
   Result=match.Groups[5].Value;
   if(match.Success)Detail=match.Groups[6].Value;
+  if(Operation=="")return;
+  var suffix=Suffix.Match(Detail);
+  if(suffix.Success){
+   Key=suffix.Groups[1].Value;Retry=suffix.Groups[2].Value;
+   Detail=Detail.Substring(0,suffix.Index)+(Retry==""?"":" · 冷却至 "+Retry)+suffix.Groups[3].Value;
+  }
+  GroupKey=Action+"|"+Account+"|"+Key+"|"+Operation;
+ }
+ // 同一操作按最后一条记录排序，保留完整步骤；不从 START 或旧日志推断结果。
+ internal static LogRow[] Group(IEnumerable<LogRow> recent,LogRow[] previous){
+  var old=previous.Where(r=>r.GroupKey!=null).ToDictionary(r=>r.GroupKey);
+  var groups=recent.Where(r=>r.GroupKey!=null).GroupBy(r=>r.GroupKey).ToDictionary(g=>g.Key,g=>g.ToArray());
+  var result=new List<LogRow>();
+  foreach(var row in recent){
+   if(row.GroupKey==null){result.Add(row);continue;}
+   var steps=groups[row.GroupKey];
+   if(steps.Last()!=row)continue;
+   if(steps.Length==1){result.Add(row);continue;}
+   LogRow prior;
+   if(old.TryGetValue(row.GroupKey,out prior)&&prior.Steps.SequenceEqual(steps))result.Add(prior);
+   else result.Add(new LogRow(row.Text){Steps=steps,Expanded=prior!=null&&prior.Expanded});
+  }
+  return result.ToArray();
  }
 }
 
@@ -71,12 +109,30 @@ internal sealed class LogCursor {
     stream.Position=next;
     var recent=new Queue<string>();
     string prefix=day+" ";
-    // 只接收写完换行符的 UTF-8 行。过长或破损的单行不可无限占用内存。
+    next=Scan(stream,length,delegate(string text){
+     if(text.StartsWith(prefix,StringComparison.Ordinal)){
+      if(recent.Count==Limit)recent.Dequeue();
+      recent.Enqueue(text);
+     }
+    });
+    if(Cancelled)return null;
+    var rows=recent.TakeWhile(text=>!Cancelled).Select(text=>new LogRow(redact(text))).ToArray();
+    marker=Marker(stream,next);offset=next;size=length;modified=stamp;generation=current;
+    return new LogBatch{Reset=reset,Rows=rows};
+   }
+  }catch(FileNotFoundException){
+   bool reset=size!=0;size=offset=0;marker=17;
+   return new LogBatch{Reset=reset};
+  }
+ }
+ // 查看器和诊断导出只接收写完换行符的 UTF-8 行，限制破损单行的内存占用。
+ internal long Scan(FileStream stream,long length,Action<string> accept){
+    long next=stream.Position;
     var buffer=new byte[32768];
     var line=new byte[8192];
     int used=0;
     while(stream.Position<length){
-     if(Cancelled)return null;
+     if(Cancelled)return next;
      long pos=stream.Position;
      int count=stream.Read(buffer,0,(int)Math.Min(buffer.Length,length-pos));
      if(count==0)throw new EndOfStreamException();
@@ -88,22 +144,12 @@ internal sealed class LogCursor {
       }
       if(used>0&&used<=line.Length){
        string text=Encoding.UTF8.GetString(line,0,used).TrimStart('\uFEFF').TrimEnd('\r');
-       if(text.StartsWith(prefix,StringComparison.Ordinal)){
-        if(recent.Count==Limit)recent.Dequeue();
-        recent.Enqueue(text);
-       }
+       accept(text);
       }
       next=pos+i+1;used=0;
      }
     }
-    var rows=recent.TakeWhile(text=>!Cancelled).Select(text=>new LogRow(redact(text))).ToArray();
-    marker=Marker(stream,next);offset=next;size=length;modified=stamp;generation=current;
-    return new LogBatch{Reset=reset,Rows=rows};
-   }
-  }catch(FileNotFoundException){
-   bool reset=size!=0;size=offset=0;marker=17;
-   return new LogBatch{Reset=reset};
-  }
+    return next;
  }
 }
 }

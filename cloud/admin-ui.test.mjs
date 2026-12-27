@@ -59,7 +59,7 @@ function mount(reply = () => list, revoke = () => ({ok:true})) {
     return {id:queued.id,kid:recipient.kid,envelope:"encrypted",privateField:"must-not-leak"};
   };
   vm.runInNewContext(js.replace(sealAccount.toString(),"sealAccount"), context);
-  return {el, calls, sealed, doc:context.document, logouts, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
+  return {el, calls, sealed, setNow:value=>{now=value;}, poll:()=>[...timers].find(([,ms])=>ms===30000)[0](), doc:context.document, logouts, events, async login(input = key) {el("token").value = input; await el("loginButton").onclick();},
     expire() { now += 900001; for (const [fn, ms] of [...timers]) if (ms === 900000) fn(); }};
 }
 
@@ -766,4 +766,221 @@ test("跨日时版本一致不等于已应用今天的开关",async()=>{
   assert.match(allText(page.el("devices")),/版本一致/);
   await page.el("devices").children[0].children.at(-1).onclick();
   assert.match(allText(page.el("syncState")),/待同步/);
+});
+
+test("受限角色隐藏管理操作，只读不可编辑；当日状态不混淆未确认与成功",async()=>{
+  for (const role of ["viewer","planner"]) {
+    const page=mount(path=>path.endsWith("/devices")?{...list,role}:{...detail,role,today:"2027-01-01"});
+    await page.login();
+    const {el}=page;
+    await findButton(el("devices"),"查看详情").onclick();
+    for(const id of ["issue","manageAccess","addAccount","notePanel","deviceActions","historyButton"])
+      assert.equal(el(id).hidden,true);
+    assert.equal(!!findButton(el("accounts"),"编辑计划"),role==="planner");
+  }
+  const {el}=await withDetail(()=>({...detail,report:{day:"2027-01-01",items:[{id:account.id,at:"21:01:22",code:"SUBMIT_UNCONFIRMED"}]},
+    today:"2027-01-01",receipts:[{...queued,result:"expired"}]}));
+  assert.match(allText(el("accounts")),/21:01:22.*未确认/);
+  assert.match(allText(el("receipts")),/已过期/);
+});
+
+test("定时刷新遇到草稿、编辑、页面隐藏和途中输入均不覆盖，退出不恢复",async()=>{
+  let resolve;
+  const page=await withDetail(()=>({...detail,today:"2027-01-01"}));
+  const {el,calls,doc,poll}=page;
+  el("note").value="在改";
+  await poll();
+  el("note").value=device.note;
+  findButton(el("accounts"),"编辑计划").onclick();
+  await poll();
+  el("discard").onclick();
+  doc.hidden=true;
+  await poll();
+  assert.equal(calls.length,2);
+  doc.hidden=false;
+  await poll();
+  assert.equal(calls.length,3);
+  let first=true;
+  const delayed=await withDetail(()=>first?(first=false,detail):new Promise(r=>{resolve=r;}));
+  const flight=delayed.poll();
+  delayed.el("note").value="在途";
+  resolve({...detail,device:{...device,note:"云端修改"}});
+  await flight;
+  assert.equal(delayed.el("note").value,"在途");
+  delayed.events.onpagehide();
+  assert.equal(delayed.el("panel").hidden,true);
+});
+
+test("多账号重复计划仅提交预览中的日期，保留其他记录，旧设备不改默认时间",async()=>{
+  const data={...detail,today:"2027-01-01",plan:{enabled:true,accounts:[account,
+    {...account,id:"b".repeat(32),time:"21:45",enabled:false,plans:{"2027-01-08":"22:05"},scheduledDates:["2027-01-08"]}]}};
+  const {el,calls,events}=await withDetail(path=>path.endsWith("/templates")?{templates:[]}:path.endsWith("/batch")?{ok:true}:data);
+  events.confirm=()=>true;
+  await el("openBatch").onclick();
+  el("pickAll").onclick();
+  el("until").value="2027-01-07";
+  el("repeatTime").value="22:12";
+  el("weekend").onclick();
+  assert.match(el("repeatPreview").textContent,/2 个账号.*2 天/);
+  await el("commitBatch").onclick();
+  const posted=JSON.parse(calls.find(c=>c.path.endsWith("/batch")).options.body);
+  assert.equal(posted.stamp,device.stamp);
+  const [a,b]=posted.edits;
+  assert.deepEqual(a.scheduledDates,["2027-01-02","2027-01-03"]);
+  assert.deepEqual(b.scheduledDates,["2027-01-02","2027-01-03","2027-01-08"]);
+  assert.equal(a.plans["2027-01-01"],"skip");
+  assert.equal(a.plans["2027-01-02"],"22:12");
+  assert.equal(b.time,"21:45");
+});
+
+test("协作密钥仅显示一次，撤销后刷新授权列表并清空密钥",async()=>{
+  const grant={id:"d".repeat(32),role:"viewer",expiresAt:queued.expiresAt};
+  let grants=[];
+  const {el,events,login}=mount((path,opt)=>{
+    if (path.endsWith("/devices")) return list;
+    if (path.endsWith("/revoke")) {grants=[];return {ok:true};}
+    if (opt.method==="POST") {grants=[grant];return {...grant,key};}
+    return {grants};
+  });
+  events.confirm=()=>true;
+  await login();
+  await el("manageAccess").onclick();
+  await el("issueGrant").onclick();
+  assert.equal(el("grantKey").value,key);
+  await findButton(el("grantList"),"撤销").onclick();
+  assert.equal(el("grantKey").value,"");
+  assert.match(allText(el("grantList")),/暂无/);
+});
+
+test("跨北京时间午夜含离线和草稿，只显示真实日期与过时提示，草稿不被刷新",async()=>{
+  let offline=false;
+  const page=mount(path=>{
+    if (path.endsWith("/devices")) return list;
+    if (offline) throw 503;
+    return {...detail,today:"2027-01-01",report:{day:"2027-01-01",items:[{id:account.id,at:"23:50:22",code:"ALREADY_TODAY"}]}};
+  });
+  const {el,poll,setNow,doc}=page;
+  setNow(Date.parse("2027-01-01T15:59:55Z"));
+  await page.login();
+  await findButton(el("devices"),"查看详情").onclick();
+  await poll();
+  assert.match(allText(el("accounts")),/2027-01-01 23:50:22/);
+  el("note").value="草稿";
+  setNow(Date.parse("2027-01-01T16:00:01Z"));
+  doc.onvisibilitychange();
+  assert.match(allText(el("accounts")),/2027-01-01 23:50:22.*已过时/);
+  assert.doesNotMatch(allText(el("accounts")),/今日 23:50:22|今日已签到/);
+  await poll();
+  assert.equal(el("note").value,"草稿");
+  el("note").value=device.note;
+  offline=true;
+  await poll();
+  assert.match(allText(el("accounts")),/已过时/);
+});
+
+async function batchPage() {
+  const b={...account,id:"b".repeat(32),time:"22:40",plans:{"2027-01-01":"skip","2027-01-04":"21:12"}};
+  const data={...detail,today:"2027-01-01",canEditTime:true,plan:{enabled:true,accounts:[account,b]}};
+  const page=await withDetail(path=>path.endsWith("/templates")?{templates:[]}:path.endsWith("/batch")?{ok:true}:data);
+  page.events.confirm=()=>true;
+  const {el}=page;
+  await el("openBatch").onclick();
+  const checkbox=el("batchTargets").children[1].children[0];
+  checkbox.checked=true;
+  checkbox.onchange();
+  return {...page,posted:()=>JSON.parse(page.calls.find(c=>c.path.endsWith("/batch")).options.body).edits[0]};
+}
+
+test("工作日排期默认保留跳过，显式覆盖时显示账号、例外日期及被覆盖的时间",async()=>{
+  for (const overwrite of [false,true]) {
+    const {el,posted}=await batchPage();
+    assert.notEqual(el("repeatTime").value,account.time);
+    el("until").value="2027-01-04";
+    el("repeatTime").value="22:15";
+    el("workdays").onclick();
+    assert.match(allText(el("batchImpact")),/2027-01-01.*跳过.*2027-01-04.*21:12/);
+    if (overwrite) {
+      el("overwriteSkips").checked=true;
+      el("overwriteSkips").onchange();
+      assert.match(el("repeatPreview").textContent,/覆盖.*跳过/);
+    }
+    await el("commitBatch").onclick();
+    assert.equal(posted().plans["2027-01-01"],overwrite?"22:15":"skip");
+    assert.equal(posted().plans["2027-01-04"],"22:15");
+    assert.deepEqual(posted().scheduledDates,overwrite?["2027-01-01","2027-01-04"]:["2027-01-04"]);
+  }
+});
+test("单选非首个账号每日模式默认保留自身时间，勾选更改后才覆盖，完整预览前后时间",async()=>{
+  for (const overwrite of [false,true]) {
+    const {el,posted}=await batchPage();
+    el("batchMode").value="daily";
+    el("batchMode").onchange();
+    if(overwrite) {
+      el("changeDefaults").checked=true;
+      el("changeDefaults").onchange();
+      el("repeatTime").value="23:15";
+      el("repeatTime").onchange();
+      assert.match(allText(el("batchImpact")),/22:40.*23:15/);
+    }
+    assert.match(el("repeatPreview").textContent,/1 个账号/);
+    await el("commitBatch").onclick();
+    assert.equal(posted().time,overwrite?"23:15":"22:40");
+    assert.equal(posted().plans["2027-01-01"],"skip");
+  }
+});
+
+test("整批日期均跳过时不改模式，改选日期或账号需重新确认覆盖",async()=>{
+  const {el,calls}=await batchPage();
+  el("until").value="2027-01-01";
+  el("repeatTime").value="21:05";
+  el("workdays").onclick();
+  assert.equal(el("commitBatch").disabled,true);
+  await el("commitBatch").onclick();
+  assert.ok(!calls.some(c=>c.path.endsWith("/batch")));
+  el("overwriteSkips").checked=true;
+  el("overwriteSkips").onchange();
+  assert.equal(el("commitBatch").disabled,false);
+  el("pickAll").onclick();
+  assert.equal(el("overwriteSkips").checked,false);
+  assert.equal(el("commitBatch").disabled,true);
+  el("overwriteSkips").checked=true;
+  el("overwriteSkips").onchange();
+  el("workdays").onclick();
+  assert.equal(el("overwriteSkips").checked,false);
+  assert.equal(el("commitBatch").disabled,true);
+});
+
+test("报告区分已提交待处理、日期不明确、尚未开放，避免误报待提交",async()=>{
+  for(const [code,text] of [["SUBMIT_PENDING","已提交，处理中"],["ALREADY","日期待核对"],["NOT_OPEN","签到尚未开放"]]){
+    const page=mount(path=>path.endsWith("/devices")?list:
+      {...detail,today:"2027-01-01",report:{day:"2027-01-01",items:[{id:account.id,at:"21:02:22",code}]}});
+    await page.login();
+    await findButton(page.el("devices"),"查看详情").onclick();
+    assert.ok(allText(page.el("accounts")).includes(text),code);
+  }
+});
+
+test("设备联系状态区分近期在线、可能离线、长期失联、异常与未知，不把禁用当作在线", async () => {
+  const now = Date.parse("2026-12-26T13:30:00Z");
+  const ago = minutes => new Date(now - minutes * 60000).toISOString();
+  const devices = [2,3,60,1440,-2,null,0,1].map((minutes,i) => ({
+    ...device,id:"pc-"+i,lastSeen:minutes===null ? null : ago(minutes),
+    disabled:i===6,appliedRevision:i===7 ? 7 : 2
+  }));
+  for (const lastSeen of [0,"2026-02-30T12:30:00Z",true,"2026-12-26"]){
+    devices.push({...device,id:"invalid-"+devices.length,lastSeen});
+  }
+  const page = mount(() => ({devices,codes:[]}));
+  page.setNow(now);
+  await page.login();
+  const rows = page.el("devices").children.map(row => allText(row));
+  assert.match(rows[0],/近期在线/);
+  assert.match(rows[1],/可能离线/);
+  assert.match(rows[2],/长时间未联系/);
+  assert.match(rows[3],/长时间未联系.*1 天/);
+  assert.match(rows[4],/联系状态未知/);
+  assert.match(rows[5],/联系状态未知/);
+  assert.doesNotMatch(rows[6],/在线|离线/);
+  assert.match(rows[7],/同步异常/);
+  for (const row of rows.slice(8)) assert.match(row,/暂无记录.*联系状态未知/);
 });

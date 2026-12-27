@@ -145,10 +145,11 @@ internal sealed class DeviceManager:IDeviceManager {
   Save(staged,next);
   return rotate?"新密钥已保存，旧密钥已失效，请更新 Agent 的密钥。":"已注册并绑定。请复制 Agent 密钥，关闭窗口后同步。";
  }
+ internal string DetachMessage(){return Store.DetachSummary(config);}
  public string Unbind(){
   Check(Current!=null,"当前没有绑定。");
   Save(Current,null);
-  return "本机已解绑，原计划保留，云端设备及密钥仍有效。";
+  return "本机已解绑，计划已保留。限日期或范围不明的自动账号已暂停。云端设备及密钥仍有效。";
  }
  public void Export(string path){
   Check(Bound&&!Pending,"请先完成绑定。");

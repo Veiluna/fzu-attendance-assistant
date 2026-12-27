@@ -11,11 +11,16 @@ internal static class OfflineTests {
    AccountStoreTests.Run(Path.Combine(root,"store"));
    Store.SetTestRoot(Path.Combine(root,"shared"));
    SchedulerTests.Run().GetAwaiter().GetResult();
+   ActivityTests.Run(Path.Combine(root,"activity"));
+   OverviewTests.Run(Path.Combine(root,"overview"));
+   PlatformTests.Run(Path.Combine(root,"platform"));
    CloudTests.Run(Path.Combine(root,"cloud")).GetAwaiter().GetResult();
    DeliveryTests.Run(Path.Combine(root,"delivery")).GetAwaiter().GetResult();
    DeviceManagerTests.Run(Path.Combine(root,"devices")).GetAwaiter().GetResult();
    DeviceWindowTests.Run();
    DashboardTests.Run();
+   DashboardPlatformTests.Run(Path.Combine(root,"dashboard-platform"));
+   LogTests.Run(Path.Combine(root,"logs"));
    AgentTests.Run(Path.Combine(root,"agent"));
    Store.SetTestRoot(Path.Combine(root,"update"));
    UpdateClient.Tests();

@@ -14,15 +14,19 @@
     <Reference Include="System" /><Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Web.Extensions" /><Reference Include="System.Windows.Forms" />
-    <Reference Include="Microsoft.CSharp" /><Reference Include="System.Security" />
+    <Reference Include="Microsoft.CSharp" /><Reference Include="System.Security" /><Reference Include="System.IO.Compression" />
     <Reference Include="System.Xml" /><Reference Include="System.Xaml" /><Reference Include="PresentationFramework" /><Reference Include="PresentationCore" /><Reference Include="WindowsBase" /><Reference Include="WindowsFormsIntegration" />
     <Compile Include="src\AssemblyInfo.cs" /><Compile Include="src\Assistant.cs" /><Compile Include="src\Operation.cs" />
     <Compile Include="src\DeviceManager.cs" /><Compile Include="src\DeviceWindow.cs" />
     <Compile Include="src\CloudSync.cs" /><Compile Include="src\AgentApi.cs" /><Compile Include="src\AgentServer.cs" />
     <Compile Include="src\Dashboard.cs" /><Compile Include="src\AccountStore.cs" /><Compile Include="src\ApiBackend.cs" />
     <Compile Include="src\UpdateClient.cs" /><Compile Include="src\Standalone.cs" />
-    <Compile Include="src\RunLog.cs" />
-    <Compile Include="src\AccountDelivery.cs" />
+    <Compile Include="src\UpdateTransfer.cs" /><Compile Include="src\UpdateCache.cs" /><Compile Include="src\UpdateDialog.cs" />
+    <Compile Include="src\DashboardOverview.cs" /><Compile Include="src\AccountGroups.cs" /><Compile Include="src\AccountBackup.cs" />
+    <Compile Include="src\RunLog.cs" /><Compile Include="src\DashboardPlatform.cs" />
+    <Compile Include="src\LocalActivity.cs" /><Compile Include="src\ActivityAlerts.cs" />
+    <Compile Include="src\CloudPlanning.cs" /><Compile Include="src\ReportSync.cs" />
+    <Compile Include="src\AccountDelivery.cs" /><Compile Include="src\LogsDiagnostics.cs" />
     <Compile Include="src\LogReader.cs" /><Compile Include="src\DashboardLogs.cs" />
     <EmbeddedResource Include="src\DeviceWindow.xaml"><LogicalName>FzuAttendance.DeviceWindow.xaml</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="docs\cloud-openapi.json"><LogicalName>FzuAttendance.CloudOpenApi.json</LogicalName></EmbeddedResource>

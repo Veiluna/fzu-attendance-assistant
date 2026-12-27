@@ -81,11 +81,14 @@ internal sealed class RunLog {
 
  readonly Action<string> update;
  readonly string context;
+ readonly string action,accountKey;
+ readonly DateTime started;
  readonly Stopwatch elapsed=Stopwatch.StartNew();
 
  internal RunLog(Config config,Account account,string action,Action<string> notify) {
   update=notify;
   try {
+   this.action=action;accountKey=LocalActivity.Key(account);started=Store.Now();
    int slot=config.Accounts.FindIndex(a=>a.Id==account.Id)+1;
    context="["+action+"] [账号序号 "+(slot>0?slot.ToString(CultureInfo.InvariantCulture):"?")+"] [操作 "+Guid.NewGuid().ToString("N").Substring(0,8)+"]";
   } catch { context="["+action+"]"; }
@@ -139,7 +142,8 @@ internal sealed class RunLog {
     default: level="ERROR";break;
    }
    string duration=code=="START"?"":" 耗时 "+elapsed.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)+" ms";
-   Store.WriteLog("["+level+"] "+context+" ["+code+"] "+reason+details+duration,passive);
+   string extra=LocalActivity.Observe(accountKey,action,started,code);
+   Store.WriteLog("["+level+"] "+context+" ["+code+"] "+reason+details+duration+extra,passive);
   } catch { /* 日志故障不得中断调度、日历或界面 */ }
  }
 }

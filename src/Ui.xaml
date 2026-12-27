@@ -100,6 +100,9 @@
       </Border>
       <TextBlock Text="晚点名助手" FontSize="18" Foreground="White" FontWeight="Bold" VerticalAlignment="Center" Margin="10,0,0,0"/>
      </StackPanel>
+     <Button x:Name="OverviewNav" Style="{StaticResource Navigation}" CommandParameter="{Binding ElementName=OverviewTab}" AutomationProperties.Name="全局，今日概览">
+      <Button.Tag><PathGeometry Figures="M2 2 H10 V10 H2 Z M14 2 H22 V10 H14 Z M2 14 H10 V22 H2 Z M14 18 L17 21 L23 14"/></Button.Tag>
+     </Button>
      <Button x:Name="CalendarNav" Style="{StaticResource Navigation}" CommandParameter="{Binding ElementName=CalendarTab}" AutomationProperties.Name="当前账号，签到月历">
       <Button.Tag><PathGeometry Figures="M2 5 L20 5 20 21 2 21 Z M2 10 L20 10 M7 2 L7 7 M15 2 L15 7 M8 15 L10 17 14 13"/></Button.Tag>
      </Button>
@@ -107,7 +110,7 @@
       <Button.Tag><PathGeometry Figures="M15 7 A4 4 0 1 1 7 7 A4 4 0 1 1 15 7 M3 21 C3 12 19 12 19 21"/></Button.Tag>
      </Button>
      <Border Height="1" Background="#30435D" Margin="12,18"/>
-     <Button x:Name="LogsNav" Style="{StaticResource Navigation}" CommandParameter="{Binding ElementName=LogsTab}" AutomationProperties.Name="全局，最近七天日志">
+     <Button x:Name="LogsNav" Style="{StaticResource Navigation}" CommandParameter="{Binding ElementName=LogsTab}" AutomationProperties.Name="全局，运行日志">
       <Button.Tag><PathGeometry Figures="M4 2 L15 2 20 7 20 22 4 22 Z M14 2 L14 8 20 8 M8 12 L16 12 M8 17 L14 17"/></Button.Tag>
      </Button>
      <Button x:Name="CloudNav" Style="{StaticResource Navigation}" CommandParameter="{Binding ElementName=CloudTab}" AutomationProperties.Name="全局，云端同步">
@@ -119,6 +122,7 @@
       <Border BorderBrush="#30435D" BorderThickness="0,1,0,0" Padding="6,16,0,13">
        <CheckBox x:Name="StartupToggle" Content="开机启动" Foreground="#DAE5F6" VerticalContentAlignment="Center" FontSize="13" ToolTip="登录 Windows 后在托盘运行助手"/>
       </Border>
+      <CheckBox x:Name="NoticeToggle" Content="Windows 提醒" Foreground="#DAE5F6" VerticalContentAlignment="Center" FontSize="13" Margin="6,0,0,12" ToolTip="登录失效、连续失败、云端异常、临近结束和每日汇总。提醒不显示账号或密码。"/>
       <Button x:Name="CheckUpdate" Content="检查更新" Background="#243B5A" Foreground="White" BorderBrush="#395474" FontSize="13" Padding="8,8"/>
       <TextBlock x:Name="UpdateProgress" Visibility="Collapsed" Foreground="#D7E3F1" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0"/>
       <Button x:Name="CancelUpdate" Visibility="Collapsed" Content="取消更新" FontSize="12" Padding="6,7" Margin="0,6,0,0"/>
@@ -129,6 +133,7 @@
      <TextBox x:Name="UpdateSourceInput" FontSize="11" Foreground="#21354D" Padding="7,6" MinHeight="32" MaxLength="250" AutomationProperties.Name="更新来源 GitHub 仓库" ToolTip="owner/repo 或 https://github.com/owner/repo"/>
      <TextBlock x:Name="UpdateSourceState" Foreground="#B9CBE0" TextWrapping="Wrap" FontSize="10" Margin="0,5,0,7"/>
      <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Button x:Name="SaveUpdateSource" Content="保存来源" Padding="6,7" FontSize="11"/><Button x:Name="DefaultUpdateSource" Grid.Column="2" Content="恢复默认" Padding="6,7" FontSize="11"/></Grid>
+        <Button x:Name="RestoreUpdate" Content="恢复上一稳定版" FontSize="12" Padding="6,6" Margin="0,8,0,0"/>
        </StackPanel>
       </Expander>
      </StackPanel>
@@ -188,7 +193,8 @@
     </TabControl.Template>
     <TabItem x:Name="CalendarTab" Header="签到月历"><ScrollViewer x:Name="CalendarScroll" VerticalScrollBarVisibility="Auto"><StackPanel>
      <Border Background="White" BorderBrush="#E1E7EF" BorderThickness="1" CornerRadius="14" Padding="14,9"><StackPanel>
-      <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="TodayState" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/><Border Grid.Column="1" Background="#EBF1F8" CornerRadius="8" Padding="10,5" VerticalAlignment="Top"><TextBlock Text="北京时间" FontSize="12" Foreground="#527399"/></Border></Grid>
+      <Grid Margin="0,0,0,8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock x:Name="TodayState" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/><Border Grid.Column="1" Background="#EBF1F8" CornerRadius="8" Padding="10,5" VerticalAlignment="Top"><TextBlock Text="北京时间" FontSize="12" Foreground="#527399"/></Border></Grid>
+      <TextBlock x:Name="CalendarNotice" TextWrapping="Wrap" Visibility="Collapsed" FontSize="13" Foreground="#8C5419" Margin="0,0,0,8"/>
       <Grid Margin="0,0,0,9">
        <Grid.ColumnDefinitions>
        <ColumnDefinition Width="*"/>
@@ -256,21 +262,30 @@
        <TextBlock Text="向当前账号绑定的手机发送短信，仅更新登录状态。" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
       </DockPanel>
       <TextBlock Text="更换登录身份请新增账号，避免混用原账号的签到历史和登录会话。" Style="{StaticResource Hint}" Margin="0,3,0,6"/>
-      <Border BorderBrush="#E9EDF3" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,18,0,0"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="每日自动签到" FontWeight="SemiBold"/><TextBlock Text="每个账号独立设置，暂停后仍可手动签到。" Style="{StaticResource Hint}" Margin="0,5,0,0"/></StackPanel><CheckBox x:Name="AutoEnabled" Grid.Column="1" VerticalAlignment="Center" MinHeight="44" MinWidth="112" Focusable="True" AutomationProperties.Name="每日自动签到开关"><CheckBox.Template><ControlTemplate TargetType="CheckBox"><Border x:Name="SwitchBox" CornerRadius="10" Background="#EDF1F6" BorderBrush="#C9D4E1" BorderThickness="1" Padding="10,8"><StackPanel Orientation="Horizontal"><Border x:Name="Track" Width="42" Height="24" CornerRadius="12" Background="#9EAFC2" Margin="0,0,10,0"><Ellipse x:Name="Thumb" Width="18" Height="18" Fill="White" HorizontalAlignment="Left" Margin="3"/></Border><TextBlock x:Name="SwitchLabel" Text="已暂停" VerticalAlignment="Center" FontWeight="SemiBold"/></StackPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#277957"/><Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="SwitchLabel" Property="Text" Value="已启用"/><Setter TargetName="SwitchBox" Property="Background" Value="#E9F5ED"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SwitchBox" Property="BorderBrush" Value="#274E7F"/><Setter TargetName="SwitchBox" Property="BorderThickness" Value="2"/></Trigger></ControlTemplate.Triggers></ControlTemplate></CheckBox.Template></CheckBox></Grid></Border>
+      <Border BorderBrush="#E9EDF3" BorderThickness="0,1,0,0" Margin="0,20,0,0" Padding="0,18,0,0"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="每日自动签到" FontWeight="SemiBold"/><TextBlock x:Name="ScheduleHint" TextWrapping="Wrap" Text="每个账号独立设置，暂停后仍可手动签到。" Style="{StaticResource Hint}" Margin="0,5,0,0"/></StackPanel><CheckBox x:Name="AutoEnabled" Grid.Column="1" VerticalAlignment="Center" MinHeight="44" MinWidth="112" Focusable="True" AutomationProperties.Name="每日自动签到开关"><CheckBox.Template><ControlTemplate TargetType="CheckBox"><Border x:Name="SwitchBox" CornerRadius="10" Background="#EDF1F6" BorderBrush="#C9D4E1" BorderThickness="1" Padding="10,8"><StackPanel Orientation="Horizontal"><Border x:Name="Track" Width="42" Height="24" CornerRadius="12" Background="#9EAFC2" Margin="0,0,10,0"><Ellipse x:Name="Thumb" Width="18" Height="18" Fill="White" HorizontalAlignment="Left" Margin="3"/></Border><TextBlock x:Name="SwitchLabel" Text="已暂停" VerticalAlignment="Center" FontWeight="SemiBold"/></StackPanel></Border><ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#277957"/><Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="SwitchLabel" Property="Text" Value="已启用"/><Setter TargetName="SwitchBox" Property="Background" Value="#E9F5ED"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SwitchBox" Property="BorderBrush" Value="#274E7F"/><Setter TargetName="SwitchBox" Property="BorderThickness" Value="2"/></Trigger></ControlTemplate.Triggers></ControlTemplate></CheckBox.Template></CheckBox></Grid></Border>
       <WrapPanel Margin="0,12,0,0"><StackPanel Orientation="Horizontal"><TextBox x:Name="HourPicker" Width="48" MaxLength="2" TextAlignment="Center" Padding="4,8" AutomationProperties.Name="签到小时 21至23"/><TextBlock Text=":" FontSize="22" Margin="8,0" VerticalAlignment="Center"/><TextBox x:Name="MinutePicker" Width="48" MaxLength="2" TextAlignment="Center" Padding="4,8" AutomationProperties.Name="签到分钟 0至59"/></StackPanel><TextBlock Text="北京时间 · 21:00–23:59" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="12,6,0,6"/></WrapPanel>
       <TextBlock Text="签到位置" Style="{StaticResource FieldLabel}"/><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="经度" Style="{StaticResource Hint}" Margin="0,0,0,6"/><TextBox x:Name="Longitude" AutomationProperties.Name="签到经度"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="纬度" Style="{StaticResource Hint}" Margin="0,0,0,6"/><TextBox x:Name="Latitude" AutomationProperties.Name="签到纬度"/></StackPanel></Grid>
       <DockPanel Margin="0,12,0,0"><Button x:Name="DefaultPosition" DockPanel.Dock="Right" Content="恢复默认位置" FontSize="12" Padding="12,8"/><TextBlock Text="请核对实际签到位置，保存后对当前账号生效。" Style="{StaticResource Hint}" Margin="0,0,12,0" VerticalAlignment="Center"/></DockPanel>
      </StackPanel></Border><TextBlock Text="电脑需要保持运行并连接网络，计划时间后在签到时段内会尝试补签。" Style="{StaticResource Hint}" Margin="4,13,0,12"/>
     </StackPanel></ScrollViewer></DockPanel></TabItem>
-    <TabItem x:Name="LogsTab" Header="最近七天日志">
+    <TabItem x:Name="LogsTab" Header="运行日志">
      <Grid>
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <DockPanel>
-       <Button x:Name="RefreshLogs" Content="刷新" DockPanel.Dock="Right" Padding="12,6" VerticalAlignment="Top"/>
-       <WrapPanel x:Name="LogDates"/>
+       <Button x:Name="RefreshLogs" Content="刷新" DockPanel.Dock="Right" Padding="12,6" Margin="6,0,0,0" VerticalAlignment="Top"/>
+       <ScrollViewer MaxHeight="78" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <WrapPanel x:Name="LogDates"/>
+       </ScrollViewer>
       </DockPanel>
-      <DockPanel Grid.Row="1" Margin="0,0,0,8">
-       <Button x:Name="CopyLogs" DockPanel.Dock="Right" Content="复制结果" Padding="10,6" ToolTip="复制选中记录，未选中时复制全部筛选结果。支持 Ctrl+C。"/>
+      <DockPanel Grid.Row="1" Margin="0,5,0,8">
+       <Button x:Name="ExportLogs" Content="导出诊断包" DockPanel.Dock="Right" Padding="9,6" FontSize="13" ToolTip="导出保留期内所有账号的时间、等级、操作类别和事件代码，不受筛选限制。不含账号、标识和日志正文。"/>
+       <ComboBox x:Name="LogRetention" DockPanel.Dock="Right" Width="98" Margin="0,0,8,0" FontSize="13" VerticalContentAlignment="Center" AutomationProperties.Name="日志保留天数" ToolTip="调整可查看天数。下次每日维护时清除过期日志，已清除的记录无法恢复。">
+        <ComboBoxItem Content="保留 7 天"/><ComboBoxItem Content="保留 14 天"/><ComboBoxItem Content="保留 30 天"/>
+       </ComboBox>
+       <CheckBox x:Name="LogIssues" DockPanel.Dock="Right" Margin="10,0,12,0" VerticalAlignment="Center" FontSize="13" Content="仅异常" ToolTip="只显示包含警告或错误的操作。"/>
+       <ComboBox x:Name="LogAccount" DisplayMemberPath="Value" SelectedValuePath="Key" VerticalContentAlignment="Center" FontSize="13" AutomationProperties.Name="按脱敏账号标识筛选" ToolTip="序号对应本机当前账号列表，筛选以稳定标识为准。旧记录不会按序号关联到当前账号。"/>
+      </DockPanel>
+      <DockPanel Grid.Row="2" Margin="0,0,0,8">
        <ListBox x:Name="LogLevel" DockPanel.Dock="Left" SelectedIndex="0" Margin="0,0,8,0" BorderThickness="0"
                 FontSize="12" Background="Transparent" AutomationProperties.Name="日志等级">
         <ListBox.Template><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></ListBox.Template>
@@ -281,7 +296,7 @@
         <ListBoxItem Content="错误" Tag="ERROR" ToolTip="ERROR"/>
         <ListBoxItem Content="其他" Tag="其他" ToolTip="未标注等级的记录"/>
        </ListBox>
-       <Grid Margin="0,0,8,0">
+       <Grid>
         <TextBox x:Name="LogSearch" Background="White" MinHeight="34" Padding="9,5" MaxLength="128" IsUndoEnabled="False" AutomationProperties.Name="搜索日志"/>
         <TextBlock IsHitTestVisible="False" Margin="12,0" VerticalAlignment="Center" Foreground="#637791" FontSize="13"
                    Text="搜索编号或内容" TextTrimming="CharacterEllipsis">
@@ -292,7 +307,7 @@
         </TextBlock>
        </Grid>
       </DockPanel>
-      <Border Grid.Row="2" Background="White" BorderBrush="#DCE5F0" BorderThickness="1" CornerRadius="10" Padding="5">
+      <Border Grid.Row="3" Background="White" BorderBrush="#DCE5F0" BorderThickness="1" CornerRadius="10" Padding="5">
        <Grid>
         <ListBox x:Name="LogRows" SelectionMode="Extended" FontSize="13" VirtualizingPanel.IsVirtualizing="True"
                  VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True" AutomationProperties.Name="运行日志内容">
@@ -323,13 +338,23 @@
            <StackPanel Grid.Column="2">
             <WrapPanel>
              <TextBlock Text="{Binding Action}" Foreground="#244771" FontWeight="SemiBold"/>
-             <TextBlock Text="{Binding Account}" Margin="10,0,0,0" Foreground="#097363"/>
+             <TextBlock Text="{Binding Identity}" Margin="10,0,0,0" Foreground="#097363"/>
              <TextBlock Text="{Binding Operation}" Margin="10,0,0,0" Foreground="#655396"/>
             </WrapPanel>
             <TextBlock TextWrapping="Wrap" LineHeight="20" Foreground="#324960"><Run x:Name="Code" Text="{Binding Result,Mode=OneWay}" FontFamily="Consolas" FontWeight="Bold"/> <Run Text="{Binding Detail,Mode=OneWay}"/></TextBlock>
+            <Expander x:Name="Steps" Header="{Binding StepLabel}" Visibility="Collapsed" IsExpanded="{Binding Expanded,Mode=TwoWay}" Foreground="#235BA5" FontSize="12" Margin="0,4,0,0" HorizontalContentAlignment="Stretch">
+             <ItemsControl ItemsSource="{Binding Steps}" Margin="10,3,0,0">
+              <ItemsControl.ItemTemplate><DataTemplate>
+               <Border BorderBrush="#9BBCE6" BorderThickness="2,0,0,0" Padding="10,3,0,3">
+                <TextBlock TextWrapping="Wrap" Foreground="#324960" LineHeight="19"><Run Text="{Binding Time,Mode=OneWay}" FontFamily="Consolas"/> · <Run Text="{Binding Level,Mode=OneWay}"/> · <Run Text="{Binding Result,Mode=OneWay}" FontWeight="SemiBold"/> <Run Text="{Binding Detail,Mode=OneWay}"/></TextBlock>
+               </Border>
+              </DataTemplate></ItemsControl.ItemTemplate>
+             </ItemsControl>
+            </Expander>
            </StackPanel>
           </Grid>
           <DataTemplate.Triggers>
+           <DataTrigger Binding="{Binding Multiple}" Value="True"><Setter TargetName="Steps" Property="Visibility" Value="Visible"/></DataTrigger>
            <DataTrigger Binding="{Binding Level}" Value="INFO">
             <Setter TargetName="Badge" Property="Background" Value="#E3F0FF"/><Setter TargetName="Severity" Property="Foreground" Value="#235BA5"/><Setter TargetName="Code" Property="Foreground" Value="#235BA5"/>
            </DataTrigger>
@@ -345,8 +370,10 @@
         <TextBlock x:Name="LogEmpty" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
        </Grid>
       </Border>
-      <DockPanel Grid.Row="3" Margin="0,7,0,0">
-       <Button x:Name="FollowLogs" DockPanel.Dock="Right" Content="暂停跟随" Padding="10,5" FontSize="13"/>
+      <DockPanel Grid.Row="4" Margin="0,7,0,0">
+       <Button x:Name="CopyLogs" DockPanel.Dock="Right" Content="复制结果" Padding="9,5" FontSize="13" ToolTip="复制选中操作的所有步骤，未选中时复制全部筛选结果。支持 Ctrl+C。"/>
+       <Button x:Name="PauseLogs" DockPanel.Dock="Right" Content="暂停刷新" Padding="9,5" FontSize="13" Margin="0,0,6,0" ToolTip="冻结当前日志视图，恢复后补上新增记录。"/>
+       <Button x:Name="FollowLogs" DockPanel.Dock="Right" Content="暂停跟随" Padding="9,5" FontSize="13" Margin="0,0,6,0" ToolTip="停止自动滚动，继续接收新记录。"/>
        <TextBlock x:Name="LogSummary" VerticalAlignment="Center" Foreground="#526880" FontSize="12" TextTrimming="CharacterEllipsis"/>
       </DockPanel>
      </Grid>
@@ -383,8 +410,10 @@
          <StackPanel x:Name="DeliveryOptions" Visibility="Collapsed" Margin="0,7,0,0">
           <WrapPanel>
            <CheckBox x:Name="ReceiveAccounts" Content="接收加密账号" VerticalContentAlignment="Center" Padding="6,0,0,0" Margin="0,0,24,0"/>
-           <CheckBox x:Name="ShareSuffix" Content="共享账号后四位" VerticalContentAlignment="Center" Padding="6,0,0,0"/>
+           <CheckBox x:Name="ShareSuffix" Content="共享账号后四位" VerticalContentAlignment="Center" Padding="6,0,0,0" Margin="0,0,24,0"/>
+           <CheckBox x:Name="ShareReports" Content="共享当日结果" VerticalContentAlignment="Center" Padding="6,0,0,0" ToolTip="仅管理员可见结果和时间。关闭后清除云端结果。"/>
           </WrapPanel>
+          <TextBlock x:Name="ReportMessage" Visibility="Collapsed" TextWrapping="Wrap" FontSize="13" Foreground="#2153B0" Margin="0,4,0,0"/>
           <TextBlock x:Name="DeliveryMessage" Foreground="#2153B0" TextWrapping="Wrap" FontSize="13" Margin="0,4,0,0"/>
          </StackPanel>
          <TextBlock Text="启用后，断网或未确认最新计划时暂缓自动签到，手动签到不受影响。" Style="{StaticResource Hint}" Foreground="#805519"/>
@@ -413,6 +442,65 @@
        </Border>
       </StackPanel>
      </ScrollViewer>
+    </TabItem>
+    <TabItem x:Name="OverviewTab" Header="今日概览">
+     <Grid>
+      <Grid.Resources>
+       <Style x:Key="OverviewTool" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="9,5"/><Setter Property="MinHeight" Value="32"/><Setter Property="Margin" Value="5,0,0,0"/>
+       </Style>
+      </Grid.Resources>
+      <Grid.RowDefinitions>
+       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <UniformGrid x:Name="OverviewStats" Rows="1" Margin="-3,0,-3,0"/>
+      <Border x:Name="OverviewNotice" Grid.Row="1" Visibility="Collapsed" Background="#FFF1D6" CornerRadius="7" Padding="10,5" Margin="0,8,0,0">
+       <TextBlock x:Name="OverviewNoticeText" Foreground="#884812" TextWrapping="Wrap" FontSize="12" MaxHeight="54" TextTrimming="CharacterEllipsis"/>
+      </Border>
+      <Grid Grid.Row="2" Margin="0,10,0,0">
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="0.8*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBox x:Name="OverviewSearch" Padding="8,4" MinHeight="32" FontSize="13" MaxLength="120" IsUndoEnabled="False" AutomationProperties.Name="搜索备注或账号"/>
+       <TextBlock x:Name="OverviewHint" Text="搜索备注或账号" FontSize="12" Margin="9,0" VerticalAlignment="Center" Foreground="#60718A" IsHitTestVisible="False"/>
+       <ComboBox x:Name="OverviewGroup" Grid.Column="1" Margin="6,0,1,0" FontSize="13" VerticalContentAlignment="Center" AutomationProperties.Name="筛选分组"/>
+       <StackPanel Grid.Column="2" Orientation="Horizontal">
+        <Button x:Name="OverviewBackup" Content="备份" Style="{StaticResource OverviewTool}" ToolTip="使用当前 Windows 用户加密备份账号、计划和分组"/>
+        <Button x:Name="OverviewRestore" Content="恢复" Style="{StaticResource OverviewTool}" ToolTip="选择本机加密备份并预览变更"/>
+        <Button x:Name="OverviewAdd" Content="＋ 新增账号" Style="{StaticResource Primary}" Margin="5,0,0,0" Padding="9,5" FontSize="13"/>
+       </StackPanel>
+      </Grid>
+      <DockPanel Grid.Row="3" Margin="5,9,4,9" LastChildFill="False">
+       <CheckBox x:Name="OverviewAll" Content="全选" VerticalContentAlignment="Center" FontSize="13" ToolTip="只选择当前筛选结果"/>
+       <TextBlock x:Name="OverviewCount" VerticalAlignment="Center" Margin="10,0" FontSize="12" Foreground="#536987"/>
+       <CheckBox x:Name="OverviewAlerts" DockPanel.Dock="Right" Content="异常置顶" IsChecked="True" VerticalContentAlignment="Center" FontSize="13"/>
+      </DockPanel>
+      <Border x:Name="OverviewBatch" Grid.Row="4" Visibility="Collapsed" Background="#E6EEFF" Padding="8" Margin="0,0,0,8" CornerRadius="9">
+       <StackPanel>
+        <Grid>
+         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBox x:Name="OverviewTime" MinHeight="32" FontSize="13" Padding="7,4" MaxLength="5" AutomationProperties.Name="默认时间，21:00 至 23:59"/>
+         <TextBlock x:Name="OverviewTimeHint" Text="时间 HH:mm" FontSize="12" Foreground="#60718A" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+         <StackPanel Grid.Column="1" Orientation="Horizontal">
+          <Button x:Name="OverviewSetTime" Content="改默认时间" Style="{StaticResource OverviewTool}"/>
+          <Button x:Name="OverviewEnable" Content="启用自动" Style="{StaticResource OverviewTool}"/>
+          <Button x:Name="OverviewDisable" Content="暂停自动" Style="{StaticResource OverviewTool}"/>
+          <Button x:Name="OverviewClear" Content="取消选择" Style="{StaticResource OverviewTool}"/>
+         </StackPanel>
+        </Grid>
+        <Grid Margin="0,6,0,0">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBox x:Name="OverviewGroupName" MinHeight="32" FontSize="13" Padding="7,4" MaxLength="24" AutomationProperties.Name="分组名，留空移出分组"/>
+         <TextBlock x:Name="OverviewGroupHint" Text="组名，留空移出" FontSize="12" Foreground="#60718A" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+         <Button x:Name="OverviewSetGroup" Grid.Column="1" Content="设置分组" Style="{StaticResource OverviewTool}"/>
+         <ComboBox x:Name="OverviewColor" Grid.Column="2" Margin="9,0,0,0" IsEditable="True" VerticalContentAlignment="Center" FontSize="13" ToolTip="选择颜色或输入 #RRGGBB" AutomationProperties.Name="选择或输入颜色值"/>
+         <Button x:Name="OverviewSetColor" Grid.Column="3" Content="设置颜色" Style="{StaticResource OverviewTool}"/>
+        </Grid>
+       </StackPanel>
+      </Border>
+      <ScrollViewer x:Name="OverviewScroll" Grid.Row="5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+       <StackPanel x:Name="OverviewRows"/>
+      </ScrollViewer>
+     </Grid>
     </TabItem>
    </TabControl>
    <Border Grid.Row="2" Background="#EAF0F7" CornerRadius="8" Padding="10,6" Margin="0,8,0,0">

@@ -31,6 +31,9 @@ internal sealed class AccountDelivery {
  DateTime next;
  bool polling,configuring;
  internal Func<bool> CanSync=()=>true;
+ internal Func<string> Stamp=()=>null;
+ string emptyStamp,lastAttempt;
+ DeliverySettings emptyOptions;
  internal Func<string,string> Protect=ApiBackend.Protect;
  internal Func<DateTime> UtcNow=()=>DateTime.UtcNow;
  static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
@@ -75,7 +78,7 @@ internal sealed class AccountDelivery {
    options.ShareSuffix=suffix;options.Pending=true;
    var updated=original.Copy();updated.Delivery=options;
    Store.SaveCloud(config,updated,null);
-   next=DateTime.MinValue;
+   next=DateTime.MinValue;emptyStamp=lastAttempt=null;emptyOptions=null;
    status("已保存，等待设备同步确认。");
    return true;
   }catch{status("设置未保存，请检查本机凭据和文件权限。");return false;}
@@ -151,10 +154,15 @@ internal sealed class AccountDelivery {
  bool Current(CloudBinding binding){return config.Cloud==binding&&!configuring&&!blocked()&&CanSync();}
  internal async Task Tick(bool force=false){
   var binding=config.Cloud;
-  if(polling||configuring||!Bound(binding)||binding.Revision==0||binding.Delivery==null||blocked()||!CanSync()||
-    (!force&&DateTime.UtcNow<next))return;
+  if(polling||configuring||!Bound(binding)||binding.Revision==0||binding.Delivery==null||blocked()||!CanSync())return;
   var settings=binding.Delivery;
   if(!settings.Enabled&&!settings.ShareSuffix&&!settings.Pending)return;
+  string announced=Stamp();
+  if(!force){
+   if(!settings.Pending&&announced!=null&&announced==emptyStamp&&emptyOptions==settings)return;
+   if(announced==lastAttempt&&DateTime.UtcNow<next)return;
+  }
+  emptyStamp=null;emptyOptions=null;lastAttempt=announced;
   polling=true;next=DateTime.UtcNow.AddSeconds(30);
   try{
    var response=await Send(binding,"{}");
@@ -212,6 +220,9 @@ internal sealed class AccountDelivery {
      var updated=binding.Copy();updated.Delivery=settings.Copy();updated.Delivery.Pending=false;
      Store.SaveCloud(config,updated,null);
     }
+   }
+   if(data["item"]==null&&!settings.Pending&&same&&keyMatches&&!(bool)data["cleanup"]&&announced==stamp){
+    emptyStamp=stamp;emptyOptions=settings;
    }
    status(ack==null?"已同步":"已发送接收回执");
   }catch{

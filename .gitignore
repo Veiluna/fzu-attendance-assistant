@@ -1,4 +1,10 @@
-﻿/dist/
+﻿/.scratch/
+account-groups.dat*
+activity.json*
+preferences.json*
+log-preferences.json*
+*.fzubak
+/dist/
 /bin/
 /obj/
 /.vs/

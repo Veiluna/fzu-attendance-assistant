@@ -91,10 +91,10 @@ static class DashboardTests {
    view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();view.UpdateLayout();
    var tabs=view.Find<TabControl>("MainTabs");
    var list=view.Find<ListBox>("AccountsList");
-   var pages=new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav"};
+   var pages=new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav","OverviewNav"};
    for(int i=0;i<pages.Length;i++){
     var nav=view.Find<Button>(pages[i]);
-    Require(nav!=null&&nav.IsVisible&&nav.IsTabStop,"四个分组入口均可见并支持键盘");
+    Require(nav!=null&&nav.IsVisible&&nav.IsTabStop,"五个分组入口均可见并支持键盘");
     Click(view,pages[i]);view.UpdateLayout();
     Require(pages.Select(n=>view.Find<Button>(n)).Single(button=>((Border)button.Template.FindName("Indicator",button)).Visibility==Visibility.Visible)==nav,"只有活动页面的分组入口高亮");
     Require(tabs.SelectedIndex==i&&view.Find<TextBlock>("PageTitle").Text==(string)((TabItem)tabs.Items[i]).Header,"导航和标题一致");
@@ -106,6 +106,7 @@ static class DashboardTests {
     if(i>=2)Require(!list.IsVisible,"进入全局页关闭下拉列表");
     if(i>=2)Require(view.Find<TextBlock>("GlobalHint").Text.Contains("所有账号"),"全局页明确覆盖所有账号");
    }
+   Click(view,"CloudNav");view.UpdateLayout();
    view.Find<CheckBox>("CloudEnabled").IsChecked=true;
    view.Ask=delegate{return MessageBoxResult.Cancel;};Click(view,"CalendarNav");view.UpdateLayout();
    Require(tabs.SelectedIndex==3&&!list.IsVisible&&view.Find<TextBlock>("ScopeLabel").Text=="全局","取消离开同步页后恢复全局标题和导航");
@@ -130,7 +131,7 @@ static class DashboardTests {
    saves++;sent=secret;view.LoadCloud(on,on?address:"",on?device:"school-pc",on);
   };
   try{
-   Require(tabs.Items.Cast<TabItem>().Select(tab=>tab.Header as string).SequenceEqual(new[]{"签到月历","账号设置","最近七天日志","云端同步"}),"云端同步追加到原页面之后");
+   Require(tabs.Items.Cast<TabItem>().Select(tab=>tab.Header as string).SequenceEqual(new[]{"签到月历","账号设置","运行日志","云端同步","今日概览"}),"云端同步追加到原页面之后");
    tabs.SelectedIndex=3;
    view.LoadCloud(true,"https://sync.example.test","school-pc",true,true);
    var share=view.Find<CheckBox>("ShareLabels");
@@ -472,7 +473,7 @@ static class DashboardTests {
   Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};
   var a=new Account{Id=Guid.NewGuid().ToString("N"),Label="界面甲",ApiAccount="fake-ui-a",ApiSecret=ApiBackend.Protect("offline-only-password"),Time="21:05"};var b=new Account{Id=Guid.NewGuid().ToString("N"),Label="界面乙",ApiAccount="fake-ui-b",ApiSecret=ApiBackend.Protect("offline-other-password"),Time="22:05"};
   var view=new Dashboard(new Config{Accounts=new List<Account>{a,b},SelectedId=a.Id});view.Persist=delegate{};view.Ask=delegate{return MessageBoxResult.No;};
-  Require(!Descendants(view.Root).OfType<ComboBox>().Any(),"全界面彻底移除ComboBox");Require(view.Find<TextBox>("HourPicker")!=null&&view.Find<TextBox>("MinutePicker")!=null,"签到时分支持直接输入");
+  Require(Descendants(view.Root).OfType<ComboBox>().All(c=>c.Name=="OverviewGroup"||c.Name=="OverviewColor"||c.Name=="LogAccount"||c.Name=="LogRetention"),"仅概览中的分组、颜色及日志中的账号、保留期限使用下拉选择");Require(view.Find<TextBox>("HourPicker")!=null&&view.Find<TextBox>("MinutePicker")!=null,"签到时分支持直接输入");
   var hour=view.Find<TextBox>("HourPicker");var minute=view.Find<TextBox>("MinutePicker");
   Require(new[]{"HourDown","HourUp","MinuteDown","MinuteUp"}.All(name=>view.Root.FindName(name)==null),"时间输入只显示小时和分钟输入框");
   hour.Text="24";Require(!view.SaveAccount()&&a.Time=="21:05","非法小时不能保存");
@@ -648,7 +649,7 @@ static class DashboardTests {
      "2027-05-07 21:11:15 [WARN] [系统] 旧备份未更新，请检查本机文件权限。"
     });
     tabs.SelectedIndex=2;
-    WaitForLogs(view,()=>view.Find<ListBox>("LogRows").Items.Count==5,"离线日志预览载入");
+    WaitForLogs(view,()=>view.Find<ListBox>("LogRows").Items.Count==4,"五条离线预览记录合并为四组");
     RenderClient(view,dir,"logs");
     view.Width=view.MinWidth;view.Height=view.MinHeight;RenderClient(view,dir,"minimum-logs");
     view.Width=840;view.Height=650;

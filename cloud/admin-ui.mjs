@@ -14,7 +14,7 @@ export const html = `<!doctype html>
 <link rel="stylesheet" href="/admin/style.css"><script defer src="/admin/app.js"></script>
 </head><body>
 <header><div class="wrap row">
-  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理 · 1.6.0</span>
+  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理 · 2.0.0</span>
   <button id="logout" hidden>${icon("M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5")}退出登录</button>
 </div></header>
 <main class="wrap">
@@ -31,11 +31,11 @@ export const html = `<!doctype html>
     <h1>云端设备管理</h1><p>管理设备授权、账号和同步计划。</p>
   </div>
   <div class="access">
-    <h2>管理员登录</h2>
-    <p>导入密钥文件，或直接粘贴管理员密钥。</p>
+    <h2>管理后台登录</h2>
+    <p>导入密钥文件，或粘贴管理员或协作密钥。</p>
     <input type="file" accept=".key" id="file" hidden>
     <button id="importKey">${icon("M3 19V5h7l3 3h8v11H3M12 17v-6m-3 3 3-3 3 3")}导入 .key 文件</button>
-    <label for="token">管理员密钥</label>
+    <label for="token">登录密钥</label>
     <input type="password" autocomplete="off" id="token" spellcheck="false" placeholder="64 位小写十六进制密钥">
     <label class="row remember"><input type="checkbox" id="remember" autocomplete="off">在这台设备上记住登录 30 天</label>
     <button id="loginButton" class="primary">登录管理后台 ${icon("M4 12h16m-6-6 6 6-6 6")}</button>
@@ -47,9 +47,10 @@ export const html = `<!doctype html>
 <noscript>请启用 JavaScript 后重新打开管理页。</noscript>
 <section id="panel" hidden>
   <div class="row title"><div><h1>设备管理</h1><p>助手服务地址 <code id="origin"></code></p></div>
-    <div class="row"><button id="refresh">${icon("M20 10a8 8 0 1 0 0 4M20 4v6h-6")}刷新</button>
+    <div class="row panelButtons"><button id="manageAccess">协作权限</button><button id="refresh">${icon("M20 10a8 8 0 1 0 0 4M20 4v6h-6")}刷新</button>
     <button class="primary" id="issue">${icon("M4 12h16M12 4v16")}签发授权码</button></div>
   </div>
+  <small id="freshness" role="status"></small>
   <p id="message" class="message" role="status"></p>
   <div class="stats">
     <button id="filterAll" aria-pressed="true">${device}<span>全部设备</span><strong id="total"></strong></button>
@@ -63,7 +64,7 @@ export const html = `<!doctype html>
     <div class="grid legend"><span>设备 ID / 备注</span><span>同步权限</span><span>最近联系（北京时间）</span><span>已应用 / 云端版本</span><span>操作</span></div>
     <div id="devices"></div>
   </section>
-  <section class="card">
+  <section class="card" id="codesPanel">
     <div class="row heading"><h2>待使用的授权码</h2><small>一次有效 · 签发后 15 分钟过期</small></div>
     <div id="codes"></div>
   </section>
@@ -80,11 +81,12 @@ export const html = `<!doctype html>
     <aside>
       <code class="identifier" id="deviceId"></code>
       <p id="info"></p>
-      <label for="note">设备备注（最多 60 字）</label>
+      <button id="historyButton">查看操作历史</button>
+      <div id="notePanel"><label for="note">设备备注（最多 60 字）</label>
       <div class="noteEditor">
         <input id="note" maxlength="60" autocomplete="off" spellcheck="false" placeholder="请勿填写个人信息">
         <button id="saveNote">保存备注</button>
-      </div>
+      </div></div>
       <section id="queuePanel" hidden>
         <h3>待接收 <span id="queueCount"></span></h3>
         <div id="queue"></div>
@@ -97,6 +99,7 @@ export const html = `<!doctype html>
     <section class="plans">
       <div class="row planHeading">
         <h3>账号计划</h3>
+        <button id="openBatch">批量排期</button>
         <button id="addAccount" class="primary">${icon("M4 12h16M12 4v16")}新增账号</button>
       </div>
       <p id="plan"></p><small id="syncState" role="status"></small>
@@ -129,7 +132,54 @@ export const html = `<!doctype html>
       <div id="accounts"></div>
     </section>
   </div>
-  <div class="row foot"><button id="toggle"></button><button id="reset">重置密钥</button><button id="delete" class="danger">删除设备</button></div>
+  <div class="row foot" id="deviceActions"><button id="toggle"></button><button id="reset">重置密钥</button><button id="delete" class="danger">删除设备</button></div>
+</dialog>
+<dialog id="accessDialog" aria-labelledby="accessTitle">
+  <div class="row heading"><h2 id="accessTitle">协作权限</h2><button id="closeAccess" aria-label="关闭协作权限">${close}</button></div>
+  <div class="content">
+    <p>协作者可查看所有设备和匿名计划。计划管理员还能调整排期。两种权限都不能查看备注、尾号、接收记录和签到报告。</p>
+    <label for="grantRole">协作密钥有效期 30 天</label>
+    <div class="row"><select id="grantRole"><option value="viewer">只读</option><option value="planner">计划管理</option></select>
+      <button class="primary" id="issueGrant">签发密钥</button></div>
+    <div id="grantResult" hidden>${copyField("grantKey","仅显示一次，请妥善保存")}<small id="grantSummary"></small></div>
+    <p id="grantMessage" class="message" role="status"></p>
+    <h3>有效授权</h3><div id="grantList"></div>
+  </div>
+</dialog>
+<dialog id="historyDialog" aria-labelledby="historyTitle">
+  <div class="row heading"><h2 id="historyTitle">操作历史</h2><button id="closeHistory" aria-label="关闭操作历史">${close}</button></div>
+  <div class="content"><p>近 30 天内最近 30 条变更，时间均为北京时间。仅记录云端变更，不代表电脑已执行。</p>
+    <p id="historyMessage" class="message" role="status"></p><div id="historyList"></div></div>
+</dialog>
+<dialog id="batchDialog" aria-labelledby="batchTitle">
+  <div class="row heading"><h2 id="batchTitle">批量排期</h2><button id="closeBatch" aria-label="关闭批量排期">${close}</button></div>
+  <div class="content">
+    <div class="row pickInfo"><strong>选择账号</strong><button id="pickAll" class="link">全选</button></div>
+    <div id="batchTargets"></div>
+    <div class="row settings">
+      <div><label for="batchMode">签到方式</label><select id="batchMode"><option value="dates">仅指定日期</option><option value="daily">每日签到</option><option value="paused">暂停签到</option></select></div>
+      <div id="repeatSlot"><label for="repeatTime">签到时间（北京）</label><input type="time" id="repeatTime" min="21:00" max="23:59"></div>
+    </div>
+    <label id="defaultsPanel" class="row verifyKey" hidden><input type="checkbox" id="changeDefaults" autocomplete="off">统一修改所选账号的默认时间</label>
+    <div id="repeatFields">
+      <div class="row settings"><div><label for="since">开始日期</label><input id="since" type="date"></div>
+        <div><label for="until">截止日期（含）</label><input id="until" type="date"></div></div>
+      <div class="row presets"><strong>每周重复</strong><button id="workdays">工作日</button><button id="weekend">周末</button><button id="everyDay">每天</button></div>
+      <div class="calendar" id="weekChoices"></div>
+      <details id="templatePanel"><summary>复用排期模板</summary>
+        <p>模板保存星期、天数和时间。套用时从所选开始日期计算，最多保存 20 个。</p>
+        <button id="saveTemplate">保存当前规则</button><div id="templateList"></div>
+        <p class="message" role="status" id="templateMessage"></p>
+      </details>
+      <p id="daysHelp">点击日期可单独增减。调整重复规则或日期范围将重新生成。</p>
+      <div id="repeatDates"></div>
+      <label id="skipPanel" class="row verifyKey" hidden><input type="checkbox" id="overwriteSkips" autocomplete="off">覆盖已有跳过记录，让这些日期也执行签到</label>
+    </div>
+    <p id="repeatPreview" role="status"></p>
+    <div id="batchImpact"></div>
+    <p id="batchMessage" class="message" role="alert"></p>
+  </div>
+  <div class="row foot"><button id="cancelBatch">取消</button><button class="primary" id="commitBatch">保存排期</button></div>
 </dialog>
 <dialog id="editor" aria-labelledby="editorTitle">
   <div class="row heading"><h2 id="editorTitle">编辑签到计划</h2><button id="closeEditor" aria-label="关闭计划编辑">${close}</button></div>
@@ -206,7 +256,8 @@ export const js = String.raw`
   const validQueued = item => typeof item?.id === "string" && /^[a-f0-9]{32}$/.test(item.id) &&
     typeof item.expiresAt === "string" && Number.isFinite(Date.parse(item.expiresAt));
   const idle = 15 * 60 * 1000;
-  let remembered = false;
+  let remembered = false, role="admin", refreshTimer, background, bulk;
+  const roleNames={viewer:"只读",planner:"计划管理",admin:"管理员"};
   let token = "", devices = [], accounts = [], selected, operation, generation = 0, pending, timer, deadline;
   let deviceFilter = "filterAll", recipient, initialized = false, stale = false, queue = [];
   const dialogs = ["action","detail"];
@@ -219,8 +270,12 @@ export const js = String.raw`
     $("action").close();
   }
   function clearDetail() {
+    clearBatch();
+    clearHistory();
     clearEditor();
     overview = null;
+    reportRows=[];
+    clearTimeout(reportTimer);
     unconfirmed = "";
     text("syncState");
     $("receipts").replaceChildren();
@@ -242,6 +297,10 @@ export const js = String.raw`
   }
   function exit(reason = "") {
     generation++;
+    clearTimeout(refreshTimer);
+    background?.abort();
+    clearAccess();
+    text("freshness");
     clearTimeout(timer);
     pending?.abort();
     pending = null;
@@ -266,6 +325,7 @@ export const js = String.raw`
     if (!deadline || Date.now() < deadline) return false;
     if (remembered && !pending) {
       clearAction();
+      clearAccess();
       clearDetail();
       deadline = 0;
       return false;
@@ -281,6 +341,7 @@ export const js = String.raw`
   }
   for (const name of ["pointerdown","keydown","input","wheel"]) document.addEventListener(name,touch,true);
   document.addEventListener("visibilitychange", () => {
+    updateReportDates();
     if (document.hidden && ($("newPassword").value || $("newAccount").value)) {
       clearCredentials();
       if (!pending && !stale) text("detailMessage","页面已隐藏，登录账号和密码已清空。");
@@ -339,12 +400,12 @@ export const js = String.raw`
   $("logout").onclick = $("retryLogout").onclick = logout;
   $("origin").textContent = location.origin;
   const errors = {400:"输入不符合要求，请检查后重试。",401:"管理员密钥无效，请重新登录。",
-    404:"记录不存在，请刷新列表。",409:"设备或授权码状态已变化，请刷新列表后重试。",
+    403:"当前权限不足，请重新登录。",413:"计划过大，请减少日期或账号。",404:"记录不存在，请刷新列表。",409:"设备或授权码状态已变化，请刷新列表后重试。",
     503:"服务暂不可用，请稍后刷新。",
     encryption:"未能加密，账号未发送。请刷新并重新核对电脑指纹。"};
-  async function request(path, data) {
+  async function request(path, data, controller=pending) {
     const headers = remembered ? {"X-Admin-Session":"1"} : {Authorization:"Bearer " + token};
-    const options = { headers, signal:pending.signal, redirect:"error", cache:"no-store",
+    const options = { headers, signal:controller.signal, redirect:"error", cache:"no-store",
       referrerPolicy:"same-origin", credentials:remembered ? "same-origin" : "omit", mode:"same-origin" };
     if (data) {
       headers["Content-Type"] = "application/json";
@@ -354,10 +415,16 @@ export const js = String.raw`
     const response = await fetch("/admin/api/" + path, options);
     if (!response.ok) throw response.status;
     const result = await response.json();
-    if (path === "devices") {
+    if (path === "grants" && data) {
+      if (!validKey(result.key) || !validId(result.id)) throw 0;
+    } else if (!data && (path==="grants" || path==="templates" || path.endsWith("/history"))) {
+      if (!Array.isArray(result[path.split("/").at(-1)])) throw 0;
+    } else if (path === "devices") {
+      if (!["viewer","planner",undefined].includes(result.role)) throw 0;
       if (!Array.isArray(result.devices) || !result.devices.every(validDevice) ||
           !Array.isArray(result.codes) || !result.codes.every(versioned)) throw 0;
     } else if (!data) {
+      if ((result.role ?? "admin") !== role) throw 401;
       const {device,plan,pending:items = [],receipts = []} = result;
       if (!Array.isArray(items) || !items.every(validQueued) || !Array.isArray(receipts) || !receipts.every(validQueued)) throw 0;
       if (!validDevice(device) || path !== "devices/"+device.id ||
@@ -368,9 +435,10 @@ export const js = String.raw`
     } else if (result.ok !== true) throw 0;
     return result;
   }
-  const uncertainWrite = status => ![400,401,404,409,413,"encryption"].includes(status);
+  const uncertainWrite = status => ![400,401,403,404,409,413,"encryption"].includes(status);
   async function run(message, work, success, uncertain = false, completed = "") {
     if (pending || expired() || (!token && !remembered)) return;
+    background?.abort();
     const controller = pending = new AbortController();
     $(message).className = "message working";
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -393,6 +461,11 @@ export const js = String.raw`
       }
       $(message).className = "message";
       const unknown = uncertain && uncertainWrite(status);
+      if (message === "batchMessage" && bulk && (unknown || [404,409].includes(status))) {
+        bulk.locked=true;
+        $("commitBatch").disabled=true;
+        invalidatePlan();
+      }
       if (message === "editorMessage" && draft && (unknown || [404,409].includes(status))) {
         draft.locked = true;
         $("savePlan").disabled = true;
@@ -407,7 +480,7 @@ export const js = String.raw`
         : status === 413 && message === "editorMessage" ? "计划过大，请减少日期后重试。" : operation?.keys && unknown
         ? "结果未知，请保留新密钥。在已启用设备上用新密钥验证绑定。核实前请勿再次重置。"
         : completed + fail);
-      if (selected && (unknown || status === 404 || status === 409)) {
+      if (selected && message!=="templateMessage" && (unknown || status === 404 || status === 409)) {
         stale = true;
         const sending = unconfirmed ? "（编号 "+unconfirmed.slice(0,8)+"）" : "";
         text("detailMessage",unknown ? "未能确认操作结果"+sending+"，请刷新核对后再操作。" : "设备状态已变化，请刷新详情后核对。");
@@ -426,9 +499,53 @@ export const js = String.raw`
       updateControls();
     }
   }
+  function utcMillis(value) {
+    if (typeof value!=="string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) return NaN;
+    const ms=Date.parse(value);
+    if (!Number.isFinite(ms) || new Date(ms).toISOString()!==value.replace(/(\d\d:\d\d:\d\d)Z$/,"$1.000Z")) return NaN;
+    return ms;
+  }
   function time(value) {
-    if (!value || !Number.isFinite(Date.parse(value))) return "暂无记录";
-    return new Date(Date.parse(value) + 28800000).toISOString().slice(0,19).replace("T"," ");
+    const ms=utcMillis(value);
+    if (!Number.isFinite(ms)) return "暂无记录";
+    return new Date(ms + 28800000).toISOString().slice(0,19).replace("T"," ");
+  }
+  function contact(device) {
+    if (device.disabled) return "已禁用同步";
+    const minutes=Math.floor((Date.now()-utcMillis(device.lastSeen))/60000);
+    if (!Number.isFinite(minutes) || minutes < -1) return "联系状态未知";
+    if (minutes < 3) return "近期在线";
+    if (minutes < 60) return "可能离线 · "+minutes+" 分钟";
+    const elapsed=minutes < 1440 ? Math.floor(minutes/60)+" 小时" : Math.floor(minutes/1440)+" 天";
+    return "长时间未联系 · "+elapsed;
+  }
+  function canRefresh() {
+    return !document.hidden && !$("panel").hidden && !pending && !operation && !draft && !bulk &&
+      !stale && !$("historyDialog").open && !$("accessDialog").open && !unsaved() &&
+      (!selected || $("accountForm").hidden) && !expired();
+  }
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    if (!$("panel").hidden) refreshTimer=setTimeout(poll,30000);
+  }
+  async function poll() {
+    updateReportDates();
+    if (!canRefresh()) return scheduleRefresh();
+    const controller=background=new AbortController(), target=selected;
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    try {
+      const result=await request(target ? "devices/"+target.id : "devices",undefined,controller);
+      if (controller.signal.aborted || !canRefresh() || selected!==target) return;
+      if (target) showDetail(result);
+      else render(result);
+    } catch (status) {
+      if (background===controller && !controller.signal.aborted && status===401) return exit(errors[401]);
+      if (background===controller && !pending) text("freshness","自动刷新未完成，上次数据可能已变化。");
+    } finally {
+      clearTimeout(timeout);
+      if (background===controller) background=null;
+      scheduleRefresh();
+    }
   }
   function drawDevices() {
     const query = $("search").value.trim().toLowerCase();
@@ -443,10 +560,13 @@ export const js = String.raw`
       const status = node("span",d.disabled ? "已禁用" : "已启用", d.disabled ? "badge off" : "badge");
       const version = node("span",(d.appliedRevision ?? "未知")+" / "+(d.revision ?? "未知"),"version");
       if (!d.disabled && Number.isSafeInteger(d.appliedRevision) && Number.isSafeInteger(d.revision) && d.revision > 0) {
+        if (d.appliedRevision > d.revision) version.append(node("small","同步异常","lag"));
         if (d.appliedRevision < d.revision) version.append(node("small","等待应用","lag"));
         if (d.appliedRevision === d.revision) version.append(node("small","版本一致","synced"));
       }
-      row.append(title,status,node("span",time(d.lastSeen),"time"),version,detail);
+      const seen=node("span",time(d.lastSeen),"time");
+      seen.append(node("small",contact(d)));
+      row.append(title,status,seen,version,detail);
       return row;
     });
     text("deviceCount",rows.length+" / "+devices.length);
@@ -459,6 +579,10 @@ export const js = String.raw`
     drawDevices();
   }
   function render(result) {
+    role = result.role ?? "admin";
+    for (const id of ["issue","manageAccess","codesPanel","historyButton","addAccount","notePanel","deviceActions","unavailable"])
+      $(id).hidden=role!=="admin";
+    text("freshness",roleNames[role]+" · 每 30 秒自动刷新，编辑时暂停 · 最近更新 "+time(new Date().toISOString()).slice(11));
     devices = result.devices;
     updateDevices();
     const rows = result.codes.map(c => {
@@ -472,6 +596,7 @@ export const js = String.raw`
     $("panel").hidden = $("logout").hidden = false;
     if (!$("login").hidden) document.documentElement?.scrollTo(0,0);
     $("login").hidden = true;
+    scheduleRefresh();
   }
   function refresh(completed = "") {
     return run("message", () => request("devices"), data => {
@@ -552,6 +677,7 @@ export const js = String.raw`
   };
 
   function drawAccounts() {
+    reportRows=[];
     const input = $("accountSearch").value;
     const query = input.trim().toLowerCase();
     $("clearAccountSearch").hidden = !input;
@@ -575,7 +701,19 @@ export const js = String.raw`
           value !== "skip" && (account.scheduledDates || !account.enabled) ? " · 仅保留时间" : "";
         entry.append(node("div",day+"　"+(value === "skip" ? "跳过" : value)+note));
       }
-      if (overview?.today && !selected.disabled && !overview.confirming) {
+      if (role==="admin" && overview?.today) {
+        const item=overview.report?.day===overview.today && overview.report.items.find(i=>i.id===account.id.toLowerCase());
+        const labels=new Map([["ALREADY_TODAY","当日已签到"],["ALREADY","已有记录，日期待核对"],["PROCESSING","处理中"],
+          ["SUBMIT_PENDING","已提交，处理中"],["SUBMITTED","本次提交成功"],["SUBMIT_UNCONFIRMED","提交未确认"],
+          ["NOT_OPEN","签到尚未开放"],["ENDED","签到已结束"],["NO_PLAN","未取得计划"],
+          ["CHECK_FAILED","签到条件未满足"],["PREPARE_ERROR","本机准备失败"],
+          ["AMBIGUOUS","结果不明确"],["FAILED","失败"],["TIMEOUT","超时"],["AUTH_REQUIRED","需登录"],["UNKNOWN","结果未知"]]);
+        const status=node("small","","report");
+        const caption=item ? overview.today+" "+item.at+" · "+(labels.get(item.code)??"结果未知") : overview.today+" 暂无上报";
+        reportRows.push({node:status,day:overview.today,text:caption});
+        entry.append(status);
+      }
+      if (role!=="viewer" && overview?.today && !selected.disabled && !overview.confirming) {
         const edit = node("button","编辑计划","editButton");
         edit.onclick = () => openEditor(account,name,index);
         entry.append(edit);
@@ -587,6 +725,7 @@ export const js = String.raw`
       entry.append(full);
       rows.push(entry);
     }
+    updateReportDates();
     $("accounts").replaceChildren(...rows);
     text("accountCount",!query ? "" : rows.length ? "匹配 "+rows.length+" 个账号" : "没有匹配的账号，请更换关键词。");
   }
@@ -596,7 +735,15 @@ export const js = String.raw`
     drawAccounts();
     $("accountSearch").focus();
   };
-  let overview, draft, unconfirmed = "";
+  let overview, draft, unconfirmed = "", reportTimer, reportRows=[];
+  function updateReportDates() {
+    clearTimeout(reportTimer);
+    if (!reportRows.length) return;
+    const beijing=Date.now()+28800000;
+    const day=new Date(beijing).toISOString().slice(0,10);
+    for (const row of reportRows) row.node.textContent=row.text+(row.day===day?"":" · 已过时，请刷新");
+    reportTimer=setTimeout(updateReportDates,86400000-beijing%86400000+5);
+  }
   function hidePassword(hidden) {
     $("newPassword").type = hidden ? "password" : "text";
     text("showPassword",hidden ? "显示" : "隐藏");
@@ -628,6 +775,8 @@ export const js = String.raw`
     for (const id of ["newLabel","newTime","verified","newAccount","newPassword","showPassword","note",
       "refreshPlan","cancelAccount","closeDetail"]) $(id).disabled = !!pending;
     for (const id of ["toggle","delete","reset"]) $(id).disabled = locked;
+    $("openBatch").hidden = role==="viewer" || !accounts.length || !overview?.today;
+    $("openBatch").disabled = locked || selected.disabled || !!overview?.confirming;
     $("saveNote").disabled = locked || !noteChanged();
     $("saveAccount").disabled = locked || !!unavailable;
     $("addAccount").disabled = locked || !!unavailable || !$("accountForm").hidden;
@@ -653,7 +802,7 @@ export const js = String.raw`
   }
   function drawReceipts(receipts) {
     $("receiptPanel").hidden = !receipts.length;
-    const labels = new Map([["added","已添加"],["duplicate","重复未覆盖"],["rejected","接收失败"]]);
+    const labels = new Map([["added","已添加"],["duplicate","重复未覆盖"],["rejected","接收失败"],["expired","已过期"]]);
     $("receipts").replaceChildren(...receipts.map(item => {
       const row = node("div","","row receipt");
       row.append(node("code","编号 "+item.id.slice(0,8)),
@@ -683,18 +832,19 @@ export const js = String.raw`
     updateDevices();
     const known = Number.isSafeInteger(device.revision) && Number.isSafeInteger(device.appliedRevision);
     const sync = device.disabled ? "已禁用同步" : confirming ? "设备编辑待确认" : awaitingSync ? "跨日开关待同步"
-      : !known || !today || !plan ? "同步状态未知" : device.revision === device.appliedRevision ? "设备已应用" : "待设备同步";
+      : !known || !today || !plan ? "同步状态未知" : device.appliedRevision > device.revision ? "同步异常，请核对版本"
+      : device.revision === device.appliedRevision ? "设备已应用" : "待设备同步";
     text("syncState",sync+" · 设备 "+(device.appliedRevision ?? "未知")+" / 云端 "+(device.revision ?? "未知")+" · 仅表示计划同步");
     text("deviceId",device.id);
     text("info",(device.disabled ? "已禁用" : "已启用")+" · 最近联系（北京时间）");
-    $("info").append(node("span",time(device.lastSeen)));
+    $("info").append(node("span",time(device.lastSeen)),node("small",contact(device)));
     if (!edited) $("note").value = device.note;
     text("toggle",device.disabled ? "恢复同步" : "禁用设备");
     text("fingerprint",recipient?.kid.slice(0,16) || "不可用");
     accounts = plan?.accounts ?? [];
     text("plan",plan ? "自动签到总开关"+(plan.enabled ? "已开启" : "已关闭")+" · "+accounts.length+" 个账号 · 北京时间"
       : "设备尚未上传计划。");
-    $("accountTools").hidden = !accounts.length;
+    $("accountTools").hidden = !accounts.length || role!=="admin";
     if (first) $("accountSearch").value = "";
     drawAccounts();
     drawQueue();
@@ -928,6 +1078,306 @@ export const js = String.raw`
     clearEditor();
   };
   $("editor").oncancel = event => { event.preventDefault(); $("closeEditor").onclick(); };
+
+  function clearAccess() {
+    $("grantKey").value="";
+    text("grantKeyCopy","复制");
+    text("grantSummary");
+    text("grantMessage");
+    $("grantResult").hidden=true;
+    $("grantList").replaceChildren();
+    $("accessDialog").close();
+  }
+  function grants() {
+    return run("grantMessage",()=>request("grants"),({grants:list})=>{
+      const rows=list.map(item=>{
+        const entry=node("div","","row receipt");
+        const info=node("div",roleNames[item.role]+" · "+item.id.slice(0,8));
+        info.append(node("small",time(item.expiresAt)+" 到期（北京）"));
+        const revoke=node("button","撤销","danger");
+        revoke.onclick=()=>{
+          if (pending || !window.confirm("撤销 "+item.id.slice(0,8)+" 并立即结束该密钥的全部会话？")) return;
+          return run("grantMessage",()=>request("grants/"+item.id+"/revoke",{}),()=>{
+            $("grantKey").value="";
+            $("grantResult").hidden=true;
+            return grants();
+          },true);
+        };
+        entry.append(info,revoke);
+        return entry;
+      });
+      $("grantList").replaceChildren(...(rows.length ? rows : [node("small","暂无协作授权。")]));
+    });
+  }
+  $("manageAccess").onclick=()=>{
+    if (pending || expired() || role!=="admin") return;
+    $("grantRole").value="viewer";
+    $("accessDialog").showModal();
+    return grants();
+  };
+  $("issueGrant").onclick=()=>{
+    const chosen=$("grantRole").value;
+    if (pending || role!=="admin" || !window.confirm("签发适用于全部设备的「"+roleNames[chosen]+"」密钥？新密钥仅显示一次。")) return;
+    return run("grantMessage",()=>request("grants",{role:chosen}),item=>{
+      $("grantResult").hidden=false;
+      $("grantKey").value=item.key;
+      text("grantKeyCopy","复制");
+      text("grantSummary",roleNames[chosen]+" · "+item.id.slice(0,8)+" · "+time(item.expiresAt)+" 到期（北京）");
+      return grants();
+    },true);
+  };
+  $("grantKeyCopy").onclick=async()=>{
+    const value=$("grantKey").value;
+    if (expired() || !value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      if ($("grantKey").value===value) text("grantKeyCopy","已复制");
+    } catch {
+      if ($("grantKey").value===value) $("grantKey").select();
+    }
+  };
+  $("closeAccess").onclick=()=>{ if (!pending) clearAccess(); };
+  $("accessDialog").oncancel=e=>{ e.preventDefault(); $("closeAccess").onclick(); };
+
+  function clearHistory() {
+    $("historyList").replaceChildren();
+    text("historyMessage");
+    $("historyDialog").close();
+  }
+  function historicalPlan(title,plan) {
+    const box=node("div","","historic");
+    box.append(node("strong",title));
+    if (!plan) box.append(node("p","尚无计划"));
+    else {
+      box.append(node("p","总开关"+(plan.enabled?"开启":"关闭")));
+      for (const a of plan.accounts) {
+        const mode=a.dates?"仅指定日期":a.enabled?"每日":"暂停";
+        const dates=Object.entries(a.plans).map(([d,v])=>d+" "+(v==="skip"?"跳过":v)+(a.dates?.includes(d)?" 启用":""));
+        box.append(node("p",a.key+" · "+mode+" · 默认 "+a.time),node("small",dates.join("、")));
+      }
+    }
+    return box;
+  }
+  $("historyButton").onclick=()=>{
+    if (pending || expired() || !selected || role!=="admin") return;
+    $("historyDialog").showModal();
+    return run("historyMessage",()=>request("devices/"+selected.id+"/history"),({history})=>{
+      const names={plan:"计划版本",note:"修改设备备注",enable:"恢复同步",disable:"禁用同步",rotate:"更换密钥",delivery:"收件箱变更"};
+      const rows=history.map(item=>{
+        const box=node(item.kind==="plan"?"details":"div","","historyRow");
+        const name=(names[item.kind]??"设备变更")+(item.revision?" "+item.revision:"");
+        box.append(node(item.kind==="plan"?"summary":"p",time(item.at)+" · "+name));
+        if (item.kind==="plan") {
+          const comparison=node("div","","comparison");
+          comparison.append(historicalPlan("变更前",item.before),historicalPlan("变更后",item.after));
+          box.append(comparison);
+        }
+        return box;
+      });
+      $("historyList").replaceChildren(...(rows.length?rows:[node("small","暂无操作记录。")]));
+    });
+  };
+  $("closeHistory").onclick=()=>{ if (!pending) clearHistory(); };
+  $("historyDialog").oncancel=e=>{ e.preventDefault(); $("closeHistory").onclick(); };
+
+
+  const weekNames="一二三四五六日", oneDay=86400000;
+  function clearBatch() {
+    bulk=null;
+    $("batchDialog").close();
+    for (const id of ["batchTargets","weekChoices","repeatDates","templateList","batchImpact"]) $(id).replaceChildren();
+    for (const id of ["repeatPreview","batchMessage","templateMessage"]) text(id);
+    for (const id of ["since","until","repeatTime"]) $(id).value="";
+  }
+  function templateRule() {
+    const start=Date.parse($("since").value), end=Date.parse($("until").value);
+    const span=(end-start)/oneDay+1;
+    if (!Number.isInteger(span) || span<1 || span>366 || $("since").value<bulk.today || $("until").value.length!==10) return null;
+    return {week:bulk.week,span,time:$("repeatTime").value};
+  }
+  // The preview and payload share the same per-account decisions. Existing skips
+  // take precedence unless explicitly overridden for this selection.
+  function repeatSummary() {
+    const mode=$("batchMode").value, count=bulk.ids.size;
+    const dates=mode==="dates", daily=mode==="daily", chosen=$("repeatTime").value;
+    const unify=daily && overview.canEditTime && $("changeDefaults").checked;
+    const override=dates && $("overwriteSkips").checked;
+    const edits=[], rows=[], days=dates?[...bulk.days].sort():[];
+    let skipped=0, changed=0, collisions=0;
+    for (const [index,a] of accounts.entries()) {
+      if (!bulk.ids.has(a.id)) continue;
+      const plans={...a.plans}, scheduled=new Set(dates?a.scheduledDates:[]);
+      const time=unify?chosen:a.time, exceptions=[];
+      let assigned=0;
+      for (const day of days) {
+        const prior=plans[day];
+        if (prior==="skip") {
+          skipped++;
+          exceptions.push(day+(override?" 覆盖跳过 → "+(chosen||"时间待选"):" 保留跳过"));
+          if (!override) continue;
+        } else if (prior && prior!==chosen) {
+          collisions++;
+          exceptions.push(day+" "+prior+" → "+(chosen||"时间待选"));
+        }
+        plans[day]=chosen;
+        scheduled.add(day);
+        assigned++;
+      }
+      if (daily) for (const [day,value] of Object.entries(plans).sort())
+        exceptions.push(day+" 保留"+(value==="skip"?"跳过":value));
+      const include=!dates || assigned>0;
+      if (include) {
+        if (time!==a.time) changed++;
+        edits.push({accountId:a.id,mode,time,plans,scheduledDates:[...scheduled].sort()});
+      }
+      const oldMode=a.scheduledDates?"指定日期":a.enabled?"每日":"暂停";
+      const nextMode=!include?"不变":daily?"每日":dates?"指定日期（本次 "+assigned+" 天）":"暂停";
+      const line=node("div",(index+1)+" · "+(a.label??"账号")+" · "+oldMode+" → "+nextMode+
+        " · 默认 "+a.time+(time!==a.time?" → "+(time||"时间待选"):""));
+      if (exceptions.length) line.append(node("small",exceptions.join("、")));
+      rows.push(line);
+    }
+    $("batchImpact").replaceChildren(...rows);
+    $("skipPanel").hidden=!dates || !skipped;
+    $("defaultsPanel").hidden=!daily || !overview.canEditTime;
+    $("repeatSlot").hidden=!(dates || unify);
+    $("repeatFields").hidden=!dates;
+    const needsTime=dates || unify;
+    let hint=dates ? !templateRule() ? "请选择今天起连续 1–366 天的有效范围。" :
+      !days.length ? "尚未安排日期。" : days.length+" 天 · "+(chosen||"时间待选")+"。保留其他指定日期，原每日账号将改为仅指定日期。"
+      : daily ? "每日签到。"+(unify?"统一默认时间 "+(chosen||"时间待选")+"，变更 "+changed+" 个账号。":"沿用各账号默认时间。")+"保留原有跳过和单日时间。"
+      : "暂停签到，清除指定日期授权，保留单日时间和跳过记录。";
+    if (skipped) hint+=override?" 警告，将覆盖 "+skipped+" 条跳过记录。":" 保留 "+skipped+" 条跳过记录。";
+    if (collisions) hint+=" 将覆盖 "+collisions+" 条单日时间。";
+    if (edits.length<count) hint+=" 实际更新 "+edits.length+" 个账号。其余账号没有可安排的日期，保持原状。";
+    if (needsTime && !validTime(chosen)) hint+=" 请选择 21:00 至 23:59 的时间。";
+    text("repeatPreview",count+" 个账号 · "+hint+(overview.plan.enabled?"":" 总开关已关闭，计划不会执行。"));
+    $("pickAll").textContent=count===accounts.length?"清空选择":"全选";
+    $("commitBatch").disabled=bulk.locked || !edits.length || dates && !templateRule() || needsTime && !validTime(chosen);
+    return edits;
+  }
+  function selectionChanged() {
+    $("overwriteSkips").checked=false;
+    repeatSummary();
+  }
+  function expandWeek(mask=bulk.week) {
+    if (!bulk || bulk.locked) return;
+    bulk.week=mask;
+    const week=[...weekNames].map((name,i)=>{
+      const cell=node("button",name);
+      cell.setAttribute("aria-pressed",String(mask[i]==="1"));
+      cell.onclick=()=>expandWeek(mask.slice(0,i)+(mask[i]==="1"?"0":"1")+mask.slice(i+1));
+      return cell;
+    });
+    $("weekChoices").replaceChildren(...week);
+    const rule=templateRule(), cells=[];
+    bulk.days.clear();
+    for (let i=0;i<(rule?.span??0);i++) {
+      const date=new Date(Date.parse($("since").value)+oneDay*i);
+      const day=date.toISOString().slice(0,10), weekday=(date.getUTCDay()+6)%7;
+      const cell=node("button",day.slice(5)+" "+weekNames[weekday]);
+      cell.setAttribute("aria-label",day+" 星期"+weekNames[weekday]);
+      if (mask[weekday]==="1") bulk.days.add(day);
+      cell.setAttribute("aria-pressed",String(bulk.days.has(day)));
+      cell.onclick=()=>{
+        if (!bulk || bulk.locked || pending) return;
+        if (!bulk.days.delete(day)) bulk.days.add(day);
+        cell.setAttribute("aria-pressed",String(bulk.days.has(day)));
+        selectionChanged();
+      };
+      cells.push(cell);
+    }
+    $("repeatDates").replaceChildren(...cells);
+    selectionChanged();
+  }
+  function templates() {
+    return run("templateMessage",()=>request("templates"),({templates:list})=>{
+      const entries=list.map(rule=>{
+        const row=node("div","","row receipt");
+        const days=[...weekNames].filter((_,i)=>rule.week[i]==="1").join("");
+        const use=node("button","周"+days+" · "+rule.span+" 天 · "+rule.time,"link");
+        use.onclick=()=>{
+          if (!bulk || pending || bulk.locked) return;
+          const start=Date.parse($("since").value || bulk.today);
+          $("since").value=new Date(start).toISOString().slice(0,10);
+          $("until").value=new Date(start+oneDay*(rule.span-1)).toISOString().slice(0,10);
+          $("repeatTime").value=rule.time;
+          expandWeek(rule.week);
+        };
+        const remove=node("button","删除","danger");
+        remove.onclick=()=>{
+          if (pending || !window.confirm("删除此模板？已保存的计划不受影响。")) return;
+          return run("templateMessage",()=>request("templates/"+rule.id+"/delete",{}),templates,true);
+        };
+        row.append(use,remove);
+        return row;
+      });
+      $("templateList").replaceChildren(...entries);
+    });
+  }
+  $("saveTemplate").onclick=()=>{
+    if (!bulk || pending) return;
+    const rule=templateRule();
+    if (!rule || !validTime(rule.time) || !rule.week.includes("1")) return text("templateMessage","请先选定星期、时间和日期范围。");
+    return run("templateMessage",()=>request("templates",rule),templates,true);
+  };
+  $("openBatch").onclick=()=>{
+    if (pending || expired() || stale || !selected || $("openBatch").disabled || $("openBatch").hidden) return;
+    const today=overview.today;
+    bulk={today,stamp:selected.stamp,ids:new Set(),days:new Set(),locked:false};
+    const rows=accounts.map((a,i)=>{
+      const row=node("label","","row"), check=node("input","");
+      check.type="checkbox";
+      check.onchange=()=>{
+        if (check.checked) bulk.ids.add(a.id); else bulk.ids.delete(a.id);
+        $("changeDefaults").checked=false;
+        selectionChanged();
+      };
+      row.append(check,node("span",(i+1)+" · "+(a.label??"账号")+" · "+(a.scheduledDates?"指定日期":a.enabled?"每日":"暂停")));
+      return row;
+    });
+    $("batchTargets").replaceChildren(...rows);
+    $("pickAll").onclick=()=>{
+      if (!bulk || bulk.locked || pending) return;
+      const all=bulk.ids.size!==accounts.length;
+      rows.forEach(row=>{row.children[0].checked=all;});
+      bulk.ids=new Set(all?accounts.map(a=>a.id):[]);
+      $("changeDefaults").checked=false;
+      selectionChanged();
+    };
+    $("since").min=$("until").min=$("since").value=today;
+    $("until").value=new Date(Date.parse(today)+13*oneDay).toISOString().slice(0,10);
+    $("batchMode").value="dates";
+    $("repeatTime").value="";
+    $("changeDefaults").checked=false;
+    $("templatePanel").open=false;
+    expandWeek("1111100");
+    $("batchDialog").showModal();
+    return templates();
+  };
+  $("since").onchange=$("until").onchange=()=>expandWeek();
+  $("workdays").onclick=()=>expandWeek("1111100");
+  $("weekend").onclick=()=>expandWeek("0000011");
+  $("everyDay").onclick=()=>expandWeek("1111111");
+  $("batchMode").onchange=()=>{ $("changeDefaults").checked=false; selectionChanged(); };
+  $("changeDefaults").onchange=$("overwriteSkips").onchange=$("repeatTime").onchange=repeatSummary;
+  $("commitBatch").onclick=()=>{
+    if (pending || !bulk || expired() || bulk.locked || stale) return;
+    const edits=repeatSummary();
+    if ($("commitBatch").disabled) return;
+    const {stamp,today}=bulk;
+    if (!window.confirm("将一次更新 "+edits.length+" 个账号。"+$("repeatPreview").textContent+" 确认保存？")) return;
+    return run("batchMessage",()=>request("devices/"+selected.id+"/batch",{stamp,today,edits}),()=>{
+      clearBatch();
+      invalidatePlan();
+      return reloadDetail("批量排期已保存。");
+    },true);
+  };
+  $("closeBatch").onclick=$("cancelBatch").onclick=()=>{
+    if (!pending && (!bulk?.ids.size || window.confirm("放弃本次批量排期？"))) clearBatch();
+  };
+  $("batchDialog").oncancel=e=>{e.preventDefault();$("closeBatch").onclick();};
+
   const actions = {
     issue:["签发授权码","仅限新设备。ID 可用 1 至 48 位小写字母、数字和连字符。如已有有效授权码，请先撤销。"],
     revoke:["撤销授权码","此授权码将立即失效，无法再用于注册设备。"],
@@ -1180,6 +1630,52 @@ dialog .heading button{padding:6px;min-height:32px;border:none}
 .batch button,.pickInfo button{padding:6px 9px}.pickInfo{color:var(--blue)}
 #preview{color:#254b73;background:#f1f6fd;padding:8px 12px;border-radius:8px}
 .pickInfo button{min-height:36px}
+
+#freshness{margin-top:6px}
+.panelButtons,.planHeading,.presets{flex-wrap:wrap}
+.planHeading h3,.presets strong{margin-right:auto}
+#historyButton{width:100%;margin-top:14px;color:var(--blue)}
+.report{margin-top:8px;color:#345c82}
+#historyDialog,#batchDialog{width:min(660px,96%);max-height:94dvh}
+#historyDialog .heading,#batchDialog .heading,#accessDialog .heading,#batchDialog .foot{position:sticky;top:0;background:white;z-index:1;padding-block:12px}
+#batchDialog .foot{top:auto;bottom:0}
+#historyList,#grantList{margin-top:10px}
+.historyRow{padding:12px 0;border-top:1px solid var(--line);font-size:14px}
+.historyRow summary,#templatePanel summary{color:var(--blue);cursor:pointer}
+.comparison,#batchTargets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.historic{min-width:0;border-radius:10px;padding:12px;background:#f2f6fb;margin-top:10px}
+.historic:last-child{background:#e9f9f4}
+.historic p{font-size:13px;color:#294566;margin:5px 0}
+#grantRole,#batchMode{font:inherit;color:inherit;background:#fff;width:100%;padding:6px;min-height:42px;border:1px solid #cddaea;border-radius:9px}
+#grantResult{background:#edf7ff;border-radius:10px;padding:14px;margin-top:12px}
+#grantResult label{margin-top:0}#grantSummary{margin-top:6px}
+#batchImpact{max-height:162px;overflow:auto;font-size:13px;overscroll-behavior:contain}
+#batchImpact>div{padding:7px 0;border-bottom:1px solid var(--line)}
+#batchImpact small,#skipPanel{color:#874900}
+#batchTargets,#repeatDates{max-height:164px;overflow:auto;overscroll-behavior:contain}
+#batchTargets label{cursor:pointer;padding:8px 10px;background:#f3f7fc;margin:0;border-radius:8px;min-width:0;font-size:13px}
+#batchTargets input{margin:0;flex:none}
+#batchTargets label:has(input:checked){background:#e1f5f1;color:#056f60}
+.presets{margin:14px 0 8px;gap:6px;font-size:14px}
+.presets button,#templatePanel button{font-size:13px;padding:4px 9px;min-height:34px}
+#templatePanel{padding:10px 0;font-size:14px}
+#templatePanel p{font-size:13px;margin-block:6px}
+#templatePanel .link{white-space:normal;text-align:left}
+#daysHelp{font-size:13px;margin-bottom:8px}
+#repeatDates{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:5px}
+#repeatDates button{min-height:34px;font-size:13px;padding:4px;color:var(--muted)}
+#repeatDates [aria-pressed=true]{background:#e1f5f1;color:#006759;border-color:#8acfc1}
+#weekChoices button{min-height:36px}
+#weekChoices [aria-pressed=true]{background:var(--blue);color:#fff;border-color:var(--blue)}
+#repeatPreview{margin-top:12px;background:#f1f6fd;color:#23466d;border-radius:9px;padding:10px 14px;font-size:14px}
+@media(max-width:480px){
+  .comparison,#batchTargets{grid-template-columns:minmax(0,1fr)}
+  #batchDialog input[type=date]{padding-inline:2px;font-size:13px;min-width:0}
+  .planHeading{gap:6px}.planHeading h3{font-size:16px}
+  .planHeading button,.panelButtons button{padding-inline:7px;font-size:13px}
+  .panelButtons{gap:5px}.panelButtons svg{display:none}
+}
+
 @media(max-width:410px){.calendar{gap:2px}.calendar small{font-size:10px}.batch button{padding-inline:7px;font-size:13px}.batch input{font-size:14px}}
 .foot{justify-content:flex-end;border-top:1px solid var(--line);flex-wrap:wrap}
 @media(max-width:850px){

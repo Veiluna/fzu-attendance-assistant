@@ -4,7 +4,7 @@ if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'runtime\node.exe'))) { & 
 $fzuCompiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $fzuCompiler)) { throw '需要 Windows x64 与 .NET Framework 4.8。' }
 $fzuFramework = Split-Path -Parent $fzuCompiler
-$fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll','System.Security.dll','Microsoft.CSharp.dll','System.Xaml.dll','System.Xml.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll','WPF\WindowsFormsIntegration.dll') | ForEach-Object { '/r:' + (Join-Path $fzuFramework $_) }
+$fzuReferences = @('System.Windows.Forms.dll','System.Drawing.dll','System.Web.Extensions.dll','System.Security.dll','System.IO.Compression.dll','Microsoft.CSharp.dll','System.Xaml.dll','System.Xml.dll','WPF\PresentationFramework.dll','WPF\PresentationCore.dll','WPF\WindowsBase.dll','WPF\WindowsFormsIntegration.dll') | ForEach-Object { '/r:' + (Join-Path $fzuFramework $_) }
 [xml]$fzuProject = Get-Content -LiteralPath (Join-Path $PSScriptRoot '晚点名助手.csproj') -Raw -Encoding UTF8
 $fzuSources = @($fzuProject.Project.ItemGroup.Compile | Where-Object { $_ } | ForEach-Object { Join-Path $PSScriptRoot $_.Include })
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null

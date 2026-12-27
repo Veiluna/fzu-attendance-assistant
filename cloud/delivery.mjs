@@ -34,7 +34,10 @@ export async function sealAccount(deliveryKey, device, data) {
 }
 
 function activeItems(row) {
-  return JSON.parse(row.queue).filter(i=>Date.parse(i.expiresAt)>Date.now());
+  const now=Date.now();
+  return JSON.parse(row.queue).filter(i=>Date.parse(i.expiresAt)>now-86400000)
+    .map(i=>Date.parse(i.expiresAt)>now ? i :
+      {id:i.id,expiresAt:i.expiresAt,result:i.result ?? "expired"});
 }
 
 export function deliveryView(row, view) {
@@ -87,7 +90,7 @@ export async function delivery(request,db,id,tools) {
   const items=activeItems(row);
   if (body && typeof body==="object" && !Array.isArray(body) && !Object.keys(body).length) {
     const item=items.find(i=>!i.result) ?? null;
-    return reply({stamp,kid:row.kid,suffixes:JSON.parse(row.suffixes),item,cleanup:items.length!==JSON.parse(row.queue).length});
+    return reply({stamp,kid:row.kid,suffixes:JSON.parse(row.suffixes),item,cleanup:JSON.stringify(items)!==row.queue});
   }
   fields(body,"stamp","n","suffixes","ack");
   if (stamp!==body.stamp || !row.revision) fail(409,"refresh_required");

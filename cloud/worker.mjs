@@ -1,10 +1,11 @@
+import { report, scheduled } from "./platform.mjs";
 import { admin } from "./admin.mjs";
 import { delivery } from "./delivery.mjs";
 
 const MAX_BODY = 128 * 1024;
 const MAX_PLAN = 96 * 1024;
 const MAX_LABELS = 30 * 1024;
-const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(register|verify|rotate|sync|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
+const ROUTE = /^\/v1\/devices\/([a-z0-9-]{1,48})\/(register|verify|rotate|sync|snapshot|reports|plan|automation|accounts\/([a-fA-F0-9]{32})\/(automation|plans\/(\d{4}-\d{2}-\d{2})))$/;
 
 function reply(data, status = 200, headers = {}) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -122,7 +123,7 @@ function normalizeLabels(labels, plan) {
   return normalized;
 }
 
-// 备注和临时启用日期只存在于云端。1.5.2 严格校验设备计划的字段。
+// 备注和临时日期分开传输。保持旧设备的严格计划结构。
 function splitLabels(value) {
   const labels = Object.create(null);
   const accounts = value.accounts.map(({ label, ...account }) => {
@@ -252,12 +253,14 @@ async function credentials(request, db, id, action) {
 }
 
 // 以设备、角色和令牌摘要同时限定读写，避免令牌轮换后旧请求继续修改。
-function storage(db, id, digest, device, timeEdit) {
+function storage(db, id, digest, device, timeEdit, features) {
   const where = (device ? "id = ? AND device_hash = ?" : "id = ? AND agent_hash = ?") + active;
+  const generation = features ? ",(SELECT generation FROM device_admin WHERE device_id=devices.id) AS generation" : "";
   const capability = device ? ",(SELECT time_edit FROM device_delivery WHERE device_id=devices.id) AS time_edit" : "";
   return {
+    features, timeEdit,
     async load() {
-      const row = await db.prepare("SELECT revision, applied_revision, last_seen, plan" + capability + " FROM devices WHERE " + where)
+      const row = await db.prepare("SELECT revision, applied_revision, last_seen, plan" + capability + generation + " FROM devices WHERE " + where)
         .bind(id, digest).first();
       if (!row) fail(401, "unauthorized");
       return row;
@@ -272,7 +275,7 @@ function storage(db, id, digest, device, timeEdit) {
     },
     async update(revision, columns, ...args) {
       return db.prepare("UPDATE devices SET " + columns + " WHERE " + where +
-        " AND revision = ? RETURNING revision, applied_revision, last_seen")
+        " AND revision = ? RETURNING revision, applied_revision, last_seen" + generation)
         .bind(...args, id, digest, revision).first();
     },
   };
@@ -302,40 +305,63 @@ function displayPlan(row, today) {
     confirming:!!state.confirmEdit};
 }
 
-// 后台只允许替换一个账号的排期。备注、身份、总开关及其他账号均来自云端。
-function editAccount(row, today, body) {
+// 同批排期原子更新。备注、身份、总开关及其他账号均来自云端。
+function editAccount(row, today, edits) {
   const state = {};
   const plan = storedPlan(row,today,state);
   if (state.confirmEdit) fail(409,"refresh_required");
   const before = JSON.stringify(plan);
-  const target = plan.accounts.find(a => a.id === body.accountId);
-  if (!target) fail(409,"refresh_required");
-  const {mode,time,plans,scheduledDates} = body;
-  check(["daily","dates","paused"].includes(mode) && validTime(time));
-  if (time !== target.time && row.time_edit !== 1) fail(409,"refresh_required");
-  check(record(plans) && Object.keys(plans).every(d => validDate(d) && d >= today));
-  check(Array.isArray(scheduledDates) && (mode === "dates") === (scheduledDates.length > 0));
-  target.enabled = mode === "daily";
-  target.time = time;
-  target.plans = plans;
-  if (mode === "dates") target.scheduledDates = scheduledDates;
-  else delete target.scheduledDates;
+  const targets = new Map(plan.accounts.map(a=>[a.id,a]));
+  check(Array.isArray(edits) && edits.length>0);
+  for (const body of edits) {
+    fields(body,"accountId","mode","time","plans","scheduledDates");
+    const target = targets.get(body.accountId);
+    targets.delete(body.accountId);
+    if (!target) fail(409,"refresh_required");
+    const {mode,time,plans,scheduledDates} = body;
+    check(["daily","dates","paused"].includes(mode) && validTime(time));
+    if (time !== target.time && row.time_edit !== 1) fail(409,"refresh_required");
+    check(record(plans) && Object.keys(plans).every(d => validDate(d) && d >= today));
+    check(Array.isArray(scheduledDates) && (mode === "dates") === (scheduledDates.length > 0));
+    target.enabled = mode === "daily";
+    target.time = time;
+    target.plans = plans;
+    if (mode === "dates") target.scheduledDates = scheduledDates;
+    else delete target.scheduledDates;
+  }
   const updated = project(normalizeCloud(plan,today), today);
   checkSize(updated);
   const text = JSON.stringify(updated);
   return {text, changed:before !== text};
 }
 
+function scopeOf(plan) {
+  return Object.fromEntries(plan.accounts.filter(a=>a.scheduledDates).map(a=>[a.id,a.scheduledDates]));
+}
+
 async function sync(store, row, body, today, seen) {
   const hasLabels = record(body) && Object.hasOwn(body, "labels");
   const labelWrite = hasLabels && Object.hasOwn(body, "labelsDirty");
-  fields(body, "revision", "dirty", "plan", ...(hasLabels ? ["labels"] : []), ...(labelWrite ? ["labelsDirty"] : []));
+  const ranges = store.features && record(body) && Object.hasOwn(body, "scope");
+  fields(body, "revision", "dirty", "plan", ...(ranges ? ["scope"] : []), ...(hasLabels ? ["labels"] : []), ...(labelWrite ? ["labelsDirty"] : []));
   if (labelWrite) check(typeof body.labelsDirty === "boolean");
   const { revision, dirty } = body;
   check(Number.isSafeInteger(revision) && revision >= 0 && typeof dirty === "boolean");
   const local = normalize(body.plan, today);
   const labels = hasLabels ? normalizeLabels(body.labels, local) : null;
   const encoded = JSON.stringify(local);
+  // Only an explicit, versioned device override can supply scopes. Validate
+  // the same date projection as the dashboard, including disabled future days.
+  if (ranges) {
+    check(dirty && revision > 0 && record(body.scope));
+    const accounts = new Map(local.accounts.map(a => [a.id,a]));
+    for (const [id,dates] of Object.entries(body.scope)) {
+      const a=accounts.get(id);
+      check(a && Array.isArray(dates) && dates.length > 0 && dates.every((date,index) =>
+        typeof date==="string" && validDate(date) && validTime(a.plans[date]) && (index===0 || dates[index-1]<date)));
+      check(a.enabled===dates.includes(today));
+    }
+  }
 
   // 读写之间可能有 Agent 提交或设备重试。条件写落空后基于最新值重新判断。
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -346,7 +372,8 @@ async function sync(store, row, body, today, seen) {
     const state = {};
     const cloud = current ? storedPlan(row, today, state) : null;
     const previous = cloud ? splitLabels(cloud) : { plan: null, labels: {} };
-    const equal = current > 0 && JSON.stringify(previous.plan) === encoded;
+    const equal = current > 0 && JSON.stringify(previous.plan) === encoded &&
+      (!ranges || cloud.accounts.every(a => JSON.stringify(a.scheduledDates)===JSON.stringify(body.scope[a.id])));
     const mismatch = current > 0 && (revision > current ||
       (!equal && revision < current && (dirty || revision === 0)));
     // 撤销编辑可能恰好恢复云端原值，仍需推进版本，阻止更早发出的旧请求覆盖撤销。
@@ -354,6 +381,12 @@ async function sync(store, row, body, today, seen) {
     const renamed = equal && hasLabels && (body.labelsDirty === true || local.accounts.some(a => labels[a.id] !== previous.labels[a.id]));
     const publish = current === 0 || (revision === current && (dirty || renamed));
     const candidate = publish ? mergeDevice(local, labels ?? previous.labels, cloud) : cloud;
+    if (ranges && publish) {
+      for (const a of candidate.accounts) {
+        if (Object.hasOwn(body.scope,a.id)) a.scheduledDates=body.scope[a.id];
+        else delete a.scheduledDates;
+      }
+    }
     // 迟到的旧轮询不能越过编辑确认，也不能把过期的开启状态发给设备。
     // 普通 Agent 写入不设置此标记，离线跨日后第一轮即按今天计算。
     if (state.confirmEdit && mismatch) return conflict(current);
@@ -371,10 +404,17 @@ async function sync(store, row, body, today, seen) {
     const ack = revision === current && equal ? current : 0;
     const heartbeat = "last_seen = MAX(COALESCE(last_seen, ''), ?), applied_revision = MAX(applied_revision, ?)";
     await store.reportTimeEdit(row);
-    const saved = next === current && row.plan === text
+    const unchanged = next === current && row.plan === text;
+    const elapsed = Date.parse(seen)-Date.parse(row.last_seen);
+    // Skip writes only for confirmed, identical v2 heartbeats. The authenticated
+    // load is the snapshot for both the plan and inbox generation in that case.
+    const quiet = store.features && unchanged && !dirty && equal && ack === current &&
+      row.applied_revision === current && row.time_edit === store.timeEdit && elapsed >= 0 && elapsed < 60000;
+    const saved = quiet ? row : unchanged
       ? await store.update(current, heartbeat, seen, ack)
       : await store.update(current, heartbeat + ", revision = ?, plan = ?", seen, ack, next, text);
-    if (saved) return mismatch ? conflict(next) : reply({ revision: next, plan });
+    if (saved) return mismatch ? conflict(next) : reply({ revision: next, plan, ...(store.features ?
+      {scope:scopeOf(projected),deliveryStamp:saved.generation+"."+next} : {}) });
     row = await store.load();
   }
   return conflict(row.revision);
@@ -468,20 +508,30 @@ async function handle(request, env) {
   const [, id, action, accountId, , day] = route;
   if (action === "register" || action === "verify" || action === "rotate")
     return credentials(request, db, id, action);
-  const device = action === "sync";
-  const store = storage(db, id, await bearerHash(request), device, Number(request.headers.get("X-Fzu-Plan-Time") === "1"));
-  const row = await store.load();
+  const device = ["sync","snapshot","reports"].includes(action);
+  const digest = await bearerHash(request);
+  const store = storage(db, id, digest, device, Number(request.headers.get("X-Fzu-Plan-Time") === "1"),
+    action === "sync" && request.headers.get("X-Fzu-Features") === "2");
   const method = device ? "POST" : action === "plan" ? "GET" : "PUT";
   if (request.method !== method && !(day && request.method === "DELETE"))
     fail(405, "method_not_allowed");
   const body = device ? await readJson(request) : null;
+  const row = await store.load();
   const now = Date.now();
   const today = beijingDay(now);
+  if (action === "snapshot" || action === "reports") {
+    if (!row.revision) fail(404,"not_initialized");
+    if (action === "reports") return report(db,id,digest,row,body,today,{fields,check,fail,reply});
+    fields(body);
+    const {plan} = displayPlan(row,today);
+    return reply({revision:row.revision,plan:splitLabels(plan).plan,scope:scopeOf(plan)});
+  }
   if (device) return sync(store, row, body, today, new Date(now).toISOString());
   return agent(request, store, row, accountId, day, today);
 }
 
 export default {
+  scheduled,
   async fetch(request, env) {
     try {
       return await handle(request, env);

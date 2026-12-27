@@ -30,6 +30,7 @@ internal partial class Dashboard : Window {
  internal Action<Config,Account> Remove=Store.RemoveAccount;
  internal Func<Account,Dictionary<string,string>> ReadHistory=Store.History;
  internal Func<string,MessageBoxButton,MessageBoxResult> Ask;
+ internal Func<string> PauseReason=()=>"";
  bool loading,newAccount,dirty;
  bool cloudEnabled,cloudHasToken,cloudDirty,cloudConflict,loadingCloud,restoringTab;
  string cloudUrl="",cloudDevice="school-pc";
@@ -76,11 +77,12 @@ internal partial class Dashboard : Window {
   Hook("TogglePassword",TogglePassword);
   var tabs=Find<TabControl>("MainTabs");
   tabs.SelectionChanged+=ChangeTab;
-  foreach(string name in new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav"}){
+  foreach(string name in new[]{"CalendarNav","SettingsNav","LogsNav","CloudNav","OverviewNav"}){
    var button=Find<Button>(name);
    button.Click+=delegate{tabs.SelectedItem=button.CommandParameter;};
   }
   RefreshScope(tabs);
+  SetupPlatform();
   SetupCloud();
   Deactivated+=delegate{HidePassword();};
   Find<CheckBox>("AutoEnabled").Click+=delegate{MarkDirty();};
@@ -117,6 +119,7 @@ internal partial class Dashboard : Window {
   dayTimer.Interval=TimeSpan.FromSeconds(30);dayTimer.Tick+=delegate{if(Store.Now().Date!=calendarDay)RefreshCalendar();};
   Loaded+=delegate{Find<CheckBox>("StartupToggle").IsChecked=ReadStartupSafe();PopulateLogDates();RefreshCalendar();dayTimer.Start();};Closed+=delegate{dayTimer.Stop();HidePassword();};
   Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(!AllowLeave())e.Cancel=true;};
+  SetupOverview();
   RebuildList(config.SelectedId);RefreshStatus(Selected==null?"首次使用请新增账号，登录凭据仅保存在本机。":"已载入本机设置和签到记录。");PopulateLogDates();
  }
  void RefreshScope(TabControl tabs){
@@ -124,7 +127,8 @@ internal partial class Dashboard : Window {
   var page=tabs.SelectedItem as TabItem;
   if(page==null)return;
   bool logs=page==Find<TabItem>("LogsTab");
-  bool global=logs||page==Find<TabItem>("CloudTab");
+  bool overview=page==Find<TabItem>("OverviewTab");
+  bool global=overview||logs||page==Find<TabItem>("CloudTab");
   Find<TextBlock>("PageTitle").Text=(string)page.Header;
   Find<StackPanel>("AccountContext").Visibility=Find<StackPanel>("AccountActions").Visibility=global?Visibility.Collapsed:Visibility.Visible;
   var label=Find<TextBlock>("ScopeLabel");
@@ -133,7 +137,7 @@ internal partial class Dashboard : Window {
   Find<Border>("ScopeBadge").Background=new SolidColorBrush(global?Color.FromRgb(216,243,236):Color.FromRgb(226,237,255));
   var hint=Find<TextBlock>("GlobalHint");
   hint.Visibility=global?Visibility.Visible:Visibility.Collapsed;
-  hint.Text=logs?"按北京时间汇总本机所有账号和助手的运行记录。":"本机所有账号共用一套同步设置，分别保留各自的签到计划。";
+  hint.Text=overview?"北京时间 · 点击统计筛选所有账号，拖动左侧手柄排序。":logs?"按北京时间汇总本机所有账号和助手的运行记录。":"本机所有账号共用一套同步设置，分别保留各自的签到计划。";
  }
  void ChangeTab(object sender,SelectionChangedEventArgs e){
   var tabs=(TabControl)sender;
@@ -145,6 +149,7 @@ internal partial class Dashboard : Window {
    try{tabs.SelectedItem=e.RemovedItems[0];}finally{restoringTab=false;}
   }
   RefreshScope(tabs);
+  RefreshOverview();
  }
  void SetupCloud(){
   var enabled=Find<CheckBox>("CloudEnabled");
@@ -185,7 +190,7 @@ internal partial class Dashboard : Window {
   Find<CheckBox>("ShareLabels").IsChecked=shareLabels;
   Find<CheckBox>("CloudEnabled").IsEnabled=!managed;
   cloudEnabled=enabled;cloudUrl=url??"";cloudDevice=id??"";cloudHasToken=hasToken;
-  LoadDelivery();
+  LoadDelivery();LoadReports();
   RestoreCloudEditor();
   CloudStatus(enabled?"已启用，等待确认最新计划。":"未启用云端同步。",false);
  }
@@ -255,7 +260,8 @@ internal partial class Dashboard : Window {
   bool ready=cloudEnabled&&cloudHasToken&&!cloudDirty;
   Find<CheckBox>("ShareLabels").IsEnabled=canShareLabels&&ready;
   Find<StackPanel>("DeliveryOptions").IsEnabled=canShareLabels&&ready&&!savingDelivery;
-  Find<Button>("SyncNow").IsEnabled=ready;
+  Find<Button>("SyncNow").IsEnabled=ready&&!previewing;
+  Find<WrapPanel>("CloudConflict").IsEnabled=!previewing;
   Find<WrapPanel>("CloudConflict").Visibility=ready&&cloudConflict?Visibility.Visible:Visibility.Collapsed;
  }
  internal void CloudStatus(string message,bool conflict){
@@ -278,9 +284,15 @@ internal partial class Dashboard : Window {
    if(token.Length==0&&(!cloudHasToken||!SameCloudTarget()))return CloudError("请为当前服务和设备填写密钥。");
    if(token.Length!=0&&!Regex.IsMatch(token,@"\A[a-f0-9]{64}\z"))return CloudError("设备密钥应为 64 位小写十六进制字符。");
   }else if(cloudEnabled){
-   int version=cloudEditVersion;
-   if(Ask("确认关闭云端同步并解绑设备？\n本机将删除服务地址和密钥，继续按已应用的计划执行自动签到。",MessageBoxButton.YesNo)!=MessageBoxResult.Yes||version!=cloudEditVersion)return false;
+   int version=cloudEditVersion;string before=Store.Json.Serialize(config);
+   if(Ask("确认关闭云端同步并解绑设备？\n本机将删除服务地址和密钥。\n"+Store.DetachSummary(config),MessageBoxButton.YesNo)!=MessageBoxResult.Yes||version!=cloudEditVersion)return false;
+   if(!Store.SameSnapshot(before,config))return CloudError("确认期间设备或计划已变化，请重新核对后解绑。");
   }else{RestoreCloudEditor();return true;}
+  if(enabled&&cloudEnabled&&!SameCloudTarget()&&config.Cloud!=null){
+   int version=cloudEditVersion;string before=Store.Json.Serialize(config);
+   if(Ask("切换服务或设备将解除原绑定。\n"+Store.DetachSummary(config),MessageBoxButton.YesNo)!=MessageBoxResult.Yes||cloudEditVersion!=version)return false;
+   if(!Store.SameSnapshot(before,config))return CloudError("确认期间设备或计划已变化，请重新核对后切换。");
+  }
   if(SaveCloud==null)return CloudError("云端设置暂时无法保存。");
   try{SaveCloud(enabled,enabled?url:"",enabled?id:"school-pc",token);}
   catch{return CloudError("云端设置保存失败，请检查配置后重试。");}
@@ -295,17 +307,6 @@ internal partial class Dashboard : Window {
   if(choice==MessageBoxResult.Yes)return SaveCloudEditor();
   if(choice!=MessageBoxResult.No)return false;
   RestoreCloudEditor();return true;
- }
- void RequestCloud(string mode){
-  if(!cloudEnabled||!cloudHasToken||HasEdits||SyncCloud==null||Busy())return;
-  if(mode!="normal"){
-   if(!cloudConflict)return;
-   int version=cloudStatusVersion,editor=cloudEditVersion;
-   string prompt=mode=="local"?"使用本机计划覆盖云端计划？":"使用云端计划覆盖本机计划？";
-   if(Ask(prompt+"\n这会替换自动签到开关和日期安排，保留本机账号及默认时间。",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-   if(version!=cloudStatusVersion||editor!=cloudEditVersion||HasEdits||Busy())return;
-  }
-  try{SyncCloud(mode);}catch{CloudStatus("同步失败，请稍后重试。",cloudConflict);}
  }
  bool HasSavedPassword {get{return Selected!=null&&!String.IsNullOrEmpty(Selected.ApiSecret);}}
  void RefreshPasswordMask(){
@@ -424,6 +425,8 @@ internal partial class Dashboard : Window {
     var history=ReadHistory(account);
     success=history!=null&&history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state)&&state=="success";
    }catch{}
+   var activity=LocalActivity.Today(account);
+   if(activity!=null&&activity.Code!="")success=activity.Confirmed;
    if(account.Id==editingId&&success)current.Visibility=Visibility.Visible;
    var row=item.Content as Grid;
    if(row==null)continue;
@@ -595,6 +598,7 @@ internal partial class Dashboard : Window {
   Find<DockPanel>("SmsActions").Visibility=newAccount?Visibility.Collapsed:Visibility.Visible;
   Find<TextBox>("AccountLabel").Text=account==null?"":account.Label;
   Find<TextBox>("LoginAccount").Text=account==null?"":account.ApiAccount;Find<PasswordBox>("LoginPassword").Clear();
+  BeginPlanEdit(account);
   string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<TextBox>("HourPicker").Text=t.Length==2?t[0]:"21";Find<TextBox>("MinutePicker").Text=t.Length==2?t[1]:"05";
   Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
   Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
@@ -639,9 +643,10 @@ internal partial class Dashboard : Window {
    Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
    updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
    updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.FixedPosition=x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
+   if(!MergeEdits(original,updated))return false;
    var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
    bool scheduleChanged=original==null||original.Time!=updated.Time||original.Enabled!=updated.Enabled||original.ApiSecret!=updated.ApiSecret;
-   if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;}
+   if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;original.HeldDates=updated.HeldDates;}
    config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);RefreshStatus(String.IsNullOrEmpty(updated.ApiSecret)?"账号设置已保存。点击「验证码登录」可获取短信。":"账号设置已保存，密码已加密保存在本机。");
    if(scheduleChanged&&AccountSaved!=null) {
     try{AccountSaved(updated);}catch{RefreshStatus("账号设置已保存，刷新签到计划失败。");}
@@ -651,12 +656,12 @@ internal partial class Dashboard : Window {
  }
  void RemoveAccount(){
   if(Busy())return;var account=Selected;if(account==null)return;string id=account.Id;
-  if(Ask("移除当前账号将删除它的已保存密码、登录会话和本地签到历史，无法恢复。\n其他账号不受影响。确认移除当前账号？",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+  if(Ask(RemovalSummary(account),MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
   // 模态确认会处理计时器消息；返回后在同一 dispatcher 调用栈内重新核实，再同步移除。
   if(Busy())return;
   if(!SameEditor(account,id,false)||config.SelectedId!=id){RefreshStatus("账号选择已变化，本次未移除，请重新选择账号后操作。");return;}
-  try{Remove(config,account);RebuildList(config.SelectedId);RefreshStatus("账号及其本地凭据、登录会话和历史已移除。");}
-  catch{bool gone=!config.Accounts.Any(a=>a.Id==account.Id);if(gone){RebuildList(config.SelectedId);RefreshStatus("账号已移除；部分本地残留数据清理未完成，请检查文件权限。");}else RefreshStatus("移除失败，账号与原设置仍保留，请重试。");}
+  try{Remove(config,account);ForgetOverviewAccount(id);RebuildList(config.SelectedId);RefreshStatus("账号及其本地凭据、登录会话和历史已移除。");}
+  catch{bool gone=!config.Accounts.Any(a=>a.Id==account.Id);if(gone){ForgetOverviewAccount(id);RebuildList(config.SelectedId);RefreshStatus("账号已移除；部分本地残留数据清理未完成，请检查文件权限。");}else RefreshStatus("移除失败，账号与原设置仍保留，请重试。");}
  }
  void Request(Action<Account> action){if(dirty){RefreshStatus("请先保存或放弃当前修改，再检查连接或签到。");return;}var account=Selected;if(account==null){RefreshStatus("请先新增并保存账号。");return;}if(action!=null)action(account);}
  public void RefreshStatus(string message){
@@ -671,11 +676,12 @@ internal partial class Dashboard : Window {
  public static DateTime CalendarStart(DateTime now){return Store.CalendarFirstMonth(now);}
  void ChangeMonth(int step){DateTime target=month.AddMonths(step),now=Store.Now();if(target>=CalendarStart(now)&&target<=new DateTime(now.Year,now.Month,1)){month=target;RefreshCalendar();}}
  static string StateText(string state){if(state=="success")return "成功";if(state=="failed")return "失败";if(state=="pending")return "无结果记录";return state==null?"无记录":"未识别状态";}
- static string StateColor(string state){return state=="success"?"#E5F5EA":state=="failed"?"#FBEAEA":"#F4F6F9";}
+ static string StateColor(string state){return state=="attention"?"#FFF0CE":state=="success"?"#E5F5EA":state=="failed"?"#FBEAEA":"#F4F6F9";}
  internal bool HasEdits{get{return dirty||cloudDirty;}}
  internal void PlanChanged(){
   var account=Selected;
   if(account!=null&&!dirty){
+   BeginPlanEdit(account);
    Find<CheckBox>("AutoEnabled").IsChecked=account.Enabled;
    if(Rules.ValidTime(account.Time)){
     loading=true;
@@ -683,7 +689,7 @@ internal partial class Dashboard : Window {
     finally{loading=false;}
    }
   }
-  RefreshStatus("自动签到计划已更新。");
+  RefreshStatus(dirty?"已应用最新计划，未保存的账号草稿仍保留。":"自动签到计划已更新。");
  }
  public void RefreshCalendar(){
   if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(RefreshCalendar));return;}
@@ -697,6 +703,12 @@ internal partial class Dashboard : Window {
    DateTime date=month.AddDays(i-offset);string state=null;history.TryGetValue(date.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state);
    bool isToday=date.Date==now.Date;
    string status=account==null?"未选账号":unreadable?"读取失败":date.Date>now.Date&&state==null?"未到日期":StateText(state);string visibleState=unreadable?null:state;
+   var detail=account==null||unreadable?null:LocalActivity.On(account,date);
+   if(detail!=null&&detail.Code!=""&&(isToday||state!=null||detail.At.Length>0)){
+    status=DescribeResult(detail)+" · 月历原记录："+StateText(state);
+    if(detail.CrossDay)status+=" · "+detail.Started+" 至 "+detail.Finished;
+    visibleState=DetailColor(detail);
+   }
    var cell=new Border{
     Child=new TextBlock{
      Text=date.Day.ToString(CultureInfo.InvariantCulture),FontSize=16,
@@ -715,16 +727,20 @@ internal partial class Dashboard : Window {
    if(!isToday&&date.Month!=month.Month)cell.Opacity=0.35;
    System.Windows.Automation.AutomationProperties.SetName(cell,date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" "+status);cell.ToolTip=date.ToString("yyyy年M月d日",CultureInfo.InvariantCulture)+" · "+status;grid.Children.Add(cell);
   }
-  string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);Find<TextBlock>("TodayState").Text=account==null?"先新增一个账号":unreadable?"记录读取失败":"今日 · "+StateText(today);
-  string time=account==null?null:Rules.PlanTime(account,now);
-  Find<TextBlock>("PlanState").Text=!config.AutomationEnabled?"全部自动签到已暂停":
-   account==null?"账号设置相互独立":!account.Enabled?"自动签到已暂停 · "+account.Time:
-   time==null?"今日跳过自动签到":"今日自动签到 · "+time;
+  string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);
+  var details=LocalActivity.Today(account);
+  var stateLabel=Find<TextBlock>("TodayState");
+  stateLabel.Text=account==null?"先新增一个账号":unreadable?"记录读取失败":details!=null&&details.Code!=""?DescribeResult(details):"今日 · "+StateText(today);
+  stateLabel.ToolTip=details!=null&&details.Started!=""?details.Started+" 至 "+details.Finished+" · 月历原记录："+StateText(today):stateLabel.Text;
+  seenGeneration=LocalActivity.Generation;
+  RefreshPlanSummary(now);
+  RefreshOverview();
  }
  void PopulateLogDates(){
+  if(logPaused)return;
   bool followToday=selectedLogDate==null||selectedLogDate==logDay.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
   logDay=Store.Now().Date;
-  var dates=Enumerable.Range(0,7).Select(i=>logDay.AddDays(-i).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).ToArray();
+  var dates=Enumerable.Range(0,logPreferences.Days).Select(i=>logDay.AddDays(-i).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)).ToArray();
   if(followToday||!dates.Contains(selectedLogDate))selectedLogDate=dates[0];
   var panel=Find<WrapPanel>("LogDates");
   panel.Children.Clear();
