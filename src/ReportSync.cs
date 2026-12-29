@@ -59,8 +59,11 @@ internal sealed class ReportSync {
    if(!clear){
     foreach(var account in config.Accounts){
      var result=LocalActivity.On(account,now);
-     if(result==null||!codes.Contains(result.Code)||String.IsNullOrEmpty(result.At))continue;
-     rows.Add(new{id=account.Id.ToLowerInvariant(),at=result.At,code=result.CrossDay?"UNKNOWN":result.Code});
+     if(result==null||String.IsNullOrEmpty(result.At))continue;
+     // RESULT_OK retains its existing wire value even when the desktop shows it in green.
+     string code=result.Code=="RESULT_OK"?"UNKNOWN":result.Code;
+     if(!codes.Contains(code))continue;
+     rows.Add(new{id=account.Id.ToLowerInvariant(),at=result.At,code=result.CrossDay?"UNKNOWN":code});
     }
    }
    string payload=clear?null:Store.Json.Serialize(new{day=date,items=rows});

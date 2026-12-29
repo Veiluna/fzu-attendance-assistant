@@ -40,6 +40,9 @@ internal static class PlatformTests {
   LocalActivity.Observe(LocalActivity.Key(a),"自动签到",Store.Now(),"NOT_OPEN");
   await upload.Tick();
   Check(sent.Contains("NOT_OPEN")&&!sent.Contains(a.ApiAccount),"最低必要失败原因");
+  LocalActivity.Observe(LocalActivity.Key(a),"手动签到",Store.Now(),"RESULT_OK");
+  await upload.Tick();
+  Check(sent.Contains("UNKNOWN")&&!sent.Contains("RESULT_OK"),"缺少详细诊断的本机正常结果仍按原协议上报未知");
   var consentSnapshot=c.Cloud.Copy();
   var late=new TaskCompletionSource<CloudResponse>();
   upload.Send=(binding,body)=>{sent=body;return late.Task;};
@@ -67,7 +70,7 @@ internal static class PlatformTests {
   Check(c.Cloud.ReportsPending&&Store.Read().Cloud.ReportSerial==previousSerial,"旧配置恢复可接续上报序号");
   after.Send=success;await after.Tick(true);int done=calls;await after.Tick(true);
   Check(Convert.ToInt64(Decode(sent)["serial"])>previousSerial,"撤回使用更高序号");
-  Check(done==4&&done==calls&&!Store.Read().Cloud.ReportsPending&&c.Cloud.ShareReports==false&&sent.Contains("clear"),"重启可重试撤回且成功后保持关闭");
+  Check(done==5&&done==calls&&!Store.Read().Cloud.ReportsPending&&c.Cloud.ShareReports==false&&sent.Contains("clear"),"重启可重试撤回且成功后保持关闭");
   long cleared=c.Cloud.ReportSerial;
   Store.SaveCloud(c,consentSnapshot,null);
   var restored=new ReportSync(c,()=>false,()=>true,s=>{});

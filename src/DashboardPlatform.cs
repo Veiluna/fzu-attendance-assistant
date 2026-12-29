@@ -156,7 +156,7 @@ internal partial class Dashboard {
    DateTime until=detail.RetryAt;
    if(risk.Length>0)risk+=" ";
    if(until.Date>now.Date)risk+="冷却持续到次日 "+detail.NextRetry+"，今晚没有后续自动尝试时段。";
-   else if(config.AutomationEnabled&&a.Enabled&&Rules.ValidTime(at)&&!detail.Confirmed&&pause.Length==0){
+   else if(config.AutomationEnabled&&a.Enabled&&Rules.ValidTime(at)&&!detail.Normal&&pause.Length==0){
     var due=now.Date.Add(TimeSpan.ParseExact(at,"hh\\:mm",CultureInfo.InvariantCulture));
     if(due<until)due=until;
     risk+="预计最早 "+due.ToString("HH:mm:ss",CultureInfo.InvariantCulture)+" 再次自动检查，仍需满足当日执行条件。";
@@ -168,7 +168,7 @@ internal partial class Dashboard {
   Find<Button>("Probe").ToolTip="检查连接会让该账号的下一次自动尝试至少推迟 5 分钟。"+(close?"临近午夜，今天可能没有再次尝试的机会。":"");
  }
  static string DetailColor(ActivityInfo info){
-  if(info.Confirmed)return "success";
+  if(info.Normal)return "success";
   if(!info.CrossDay&&(info.Code=="FAILED"||info.Code=="AUTH_REQUIRED"||info.Code=="ENDED"||info.Code=="CHECK_FAILED"||info.Code=="PREPARE_ERROR"))return "failed";
   return "attention";
  }

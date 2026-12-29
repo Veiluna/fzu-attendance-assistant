@@ -40,7 +40,7 @@ internal static class LogTests {
    rows[1].Key==LocalActivity.Key(a)&&group.StepLabel.Contains("含异常"),"围栏异常归入同一操作，不覆盖最后的提交结果");
   Check(group.Detail.Contains("HTTP 提交=200")&&!group.Detail.Contains("围栏校验异常"),"围栏警告单列，保留请求状态");
   var info=LocalActivity.Today(a);
-  Check(info.Code=="SUBMIT_PENDING"&&!info.Confirmed&&info.Failures==1&&info.NextRetry=="","围栏警告不能多记回执或改变冷却");
+  Check(info.Code=="SUBMIT_PENDING"&&info.Normal&&!info.Confirmed&&info.Failures==1&&info.NextRetry=="","围栏警告不能改变最终 INFO 的颜色、多记回执或改变冷却");
   finish("手动签到",true,"ALREADY init=200");
   finish("检查连接",false,"PROBE_EXISTING init=200");
   rows=File.ReadAllLines(path).Select(line=>new LogRow(line)).ToArray();
@@ -49,7 +49,7 @@ internal static class LogTests {
    Check(result.Level=="INFO"&&result.Detail.Contains("日期未确认为今天"),code+" 保留日期提示");
   }
   info=LocalActivity.Today(a);
-  Check(info.Code=="ALREADY"&&!info.Confirmed&&info.NextRetry=="22:05:00","检查连接不能确认日期或覆盖签到，仍有五分钟冷却");
+  Check(info.Code=="ALREADY"&&info.Normal&&!info.Confirmed&&info.NextRetry=="22:05:00","检查连接不覆盖正常签到标记或确认日期，仍有五分钟冷却");
   finish("自动签到",true,"SUBMITTED geo=MISS submit=200");
   finish("自动签到",false,"SUBMIT_FAILED geo=ERROR geo=ERROR submit=500");
   Store.Log("更新连接失败：example.invalid；HTTP=403");

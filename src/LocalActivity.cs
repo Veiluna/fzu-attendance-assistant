@@ -18,6 +18,7 @@ internal sealed class ActivityInfo {
   return (seconds/60).ToString("00",CultureInfo.InvariantCulture)+":"+(seconds%60).ToString("00",CultureInfo.InvariantCulture);
  }
  public int Failures;
+ public bool Normal {get{return !CrossDay&&RunLog.IsNormalAttendance(Code);}}
  public bool Confirmed {get{return !CrossDay&&(Code=="SUBMITTED"||Code=="ALREADY_TODAY");}}
 }
 internal static class LocalActivity {
@@ -31,6 +32,7 @@ internal static class LocalActivity {
  }
  static readonly Dictionary<string,string> captions=new Dictionary<string,string>{
   {"SUBMITTED","本次提交成功"},{"ALREADY_TODAY","今日已签到"},{"ALREADY","已有记录 · 日期待核对"},
+  {"RESULT_OK","接口返回成功 · 无详细诊断"},
   {"SUBMIT_PENDING","已提交 · 处理中"},{"PROCESSING","服务器处理中"},
   {"SUBMIT_UNCONFIRMED","已提交 · 待确认"},{"AMBIGUOUS","结果待核对"},{"TIMEOUT","响应超时 · 待确认"},
   {"NOT_OPEN","签到尚未开放"},{"ENDED","签到已结束"},{"NO_PLAN","未取得计划"},{"CHECK_FAILED","签到条件未满足"},
@@ -334,7 +336,7 @@ internal static class LocalActivity {
     info.Code=row.Code;info.At=row.At;info.Started=row.Started;info.Finished=row.Finished;
     info.CrossDay=row.CrossDay;info.Failures=row.Failures;
     info.Text=row.Code=="UNKNOWN"&&row.At==""?"结果未知 · 待核对":String.CompareOrdinal(row.Started,row.Finished)>0?"本机时间异常 · 待核对":
-     row.CrossDay?"跨日返回 · 待核对":captions[row.Code];info.NeedsAttention=!info.Confirmed;
+     row.CrossDay?"跨日返回 · 待核对":captions[row.Code];info.NeedsAttention=!info.Normal;
    }
    if(current){
     for(int i=0;i<30;i++){

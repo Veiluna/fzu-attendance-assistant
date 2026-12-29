@@ -414,25 +414,32 @@ internal partial class Dashboard : Window {
    months.Children.Add(button);
   }
  }
+ static void ShowBadge(TextBlock badge,bool normal,string description){
+  badge.Visibility=normal?Visibility.Visible:Visibility.Collapsed;
+  badge.ToolTip=description;
+  System.Windows.Automation.AutomationProperties.SetName(badge,description);
+ }
  void RefreshAccountBadges(DateTime now){
   var current=Find<TextBlock>("CurrentAccountSuccess");
   current.Visibility=Visibility.Collapsed;
   foreach(var account in config.Accounts){
    ListBoxItem item;
    if(!accountRows.TryGetValue(account.Id,out item))continue;
-   bool success=false;
+   bool normal=false,unreadable=false;
    try{
     string state;
     var history=ReadHistory(account);
-    success=history!=null&&history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state)&&state=="success";
-   }catch{}
-   var activity=LocalActivity.Today(account);
-   if(activity!=null&&activity.Code!="")success=activity.Confirmed;
-   if(account.Id==editingId&&success)current.Visibility=Visibility.Visible;
+    normal=history!=null&&history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out state)&&state=="success";
+   }catch{unreadable=true;}
+   var activity=unreadable?null:LocalActivity.Today(account);
+   bool detailed=activity!=null&&activity.Code!="";
+   if(detailed)normal=activity.Normal;
+   string description=normal?"签到正常 · "+(detailed?activity.Text:"月历记为成功"):"";
+   if(account.Id==editingId)ShowBadge(current,normal,description);
    var row=item.Content as Grid;
    if(row==null)continue;
    foreach(var badge in row.Children.OfType<TextBlock>().Where(block=>Convert.ToString(block.Tag)=="SuccessBadge"))
-    badge.Visibility=success?Visibility.Visible:Visibility.Collapsed;
+    ShowBadge(badge,normal,description);
   }
  }
  internal void UpdateControls(string message,bool failed){
@@ -765,7 +772,10 @@ internal partial class Dashboard : Window {
   string today=null;history.TryGetValue(now.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),out today);
   var details=LocalActivity.Today(account);
   var stateLabel=Find<TextBlock>("TodayState");
+  bool normal=account!=null&&!unreadable&&(details!=null&&details.Code!=""?details.Normal:today=="success");
+  stateLabel.Foreground=Ink(normal?"#16784C":"#21354D");
   stateLabel.Text=account==null?"先新增一个账号":unreadable?"记录读取失败":details!=null&&details.Code!=""?DescribeResult(details):"今日 · "+StateText(today);
+  if(normal&&details!=null&&details.Normal&&!details.Confirmed)stateLabel.Text="签到正常 · "+stateLabel.Text;
   stateLabel.ToolTip=details!=null&&details.Started!=""?details.Started+" 至 "+details.Finished+" · 月历原记录："+StateText(today):stateLabel.Text;
   seenGeneration=LocalActivity.Generation;
   RefreshPlanSummary(now);

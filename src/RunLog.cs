@@ -103,6 +103,11 @@ internal sealed class RunLog {
   if(update!=null)update(text);
  }
  internal void Note(string code) { Write(code,null,true); }
+ // Only final attendance results may light up a day. Other INFO entries
+ // (start, cancellation, login and connection checks) aren't receipts.
+ internal static bool IsNormalAttendance(string code){
+  return code=="SUBMITTED"||code=="ALREADY_TODAY"||code=="ALREADY"||code=="SUBMIT_PENDING"||code=="RESULT_OK";
+ }
  internal void Finish(ApiResult result,string message) {
   bool quiet=String.IsNullOrEmpty(message);
   string fallback=result.Success?"RESULT_OK":quiet?"EMPTY":"RESULT_UNKNOWN";
@@ -137,10 +142,10 @@ internal sealed class RunLog {
    string reason;
    if(!Reasons.TryGetValue(code,out reason))reason=LocalReasons[code];
    string level;
-   switch(code){
+   if(IsNormalAttendance(code))level="INFO";
+   else switch(code){
     case "START": case "SMS_OK": case "PROBE_OK": case "PROBE_CONFIRMED":
-    case "PROBE_TODAY": case "ALREADY_TODAY": case "SUBMITTED": case "RESULT_OK": case "CANCELLED":
-    case "PROBE_EXISTING": case "ALREADY": case "SUBMIT_PENDING": level="INFO";break;
+    case "PROBE_TODAY": case "CANCELLED": case "PROBE_EXISTING": level="INFO";break;
     case "PROBE_PENDING": case "PROCESSING": case "AMBIGUOUS": case "SUBMIT_UNCONFIRMED":
     case "LOCAL_WINDOW": case "NOT_OPEN": case "ENDED": case "NO_PLAN":
     case "AUTH_REQUIRED": case "NO_SESSION": case "OUTSIDE": case "NO_FENCE":

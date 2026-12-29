@@ -15,7 +15,7 @@ using Microsoft.Win32;
 namespace FzuAttendance {
 internal partial class Dashboard : Window {
  enum Bucket { All, Attention, Done, Waiting, Skipped, Paused }
- static readonly string[] Buckets={"全部","需关注","已签到","待签到","今日跳过","已暂停"};
+ static readonly string[] Buckets={"全部","需关注","签到正常","待签到","今日跳过","已暂停"};
  static readonly string[] Tints={"#2058BF","#B14429","#16784C","#315E9F","#68569A","#556781"};
  static readonly string[] Fills={"#E6EFFF","#FFEAE3","#DCF5E8","#E6EFFF","#F0EAFF","#E8EDF4"};
  static readonly string[] ColorNames={"默认","海蓝","青绿","紫罗兰","橙色","玫红"};
@@ -73,6 +73,7 @@ internal partial class Dashboard : Window {
   for(int i=0;i<Buckets.Length;i++){
    int index=i;
    var button=new Button{Margin=new Thickness(3,0,3,0),Padding=new Thickness(1,6,1,6),ToolTip="筛选 · "+Buckets[i]};
+   if(i==(int)Bucket.Done)button.ToolTip="含已提交但仍在处理、已有记录但日期待核对的账号。请查看每行的具体结果。";
    button.Click+=delegate{overviewFilter=(Bucket)index;FilterOverview();};
    Find<UniformGrid>("OverviewStats").Children.Add(button);
   }
@@ -138,12 +139,13 @@ internal partial class Dashboard : Window {
   if(info!=null)row.RetryAt=info.RetryAt;
   row.Cooldown=info==null||String.IsNullOrEmpty(info.NextRetry)?"":"冷却至 "+info.NextRetry;
   bool running=info!=null&&info.Code=="RUNNING";
-  bool warning=info!=null&&(info.NeedsAttention||info.CrossDay);
-  // 明确的新警告优先于历史成功；单有验证通过、冷却或登录记录不能推断今日签到成功。
+  // A separate login warning has its own line. It cannot change the
+  // classification of an existing attendance receipt.
+  bool warning=info!=null&&!info.Normal&&(info.NeedsAttention||info.CrossDay);
   if(warning){row.State=Bucket.Attention;row.Result=String.IsNullOrEmpty(info.Text)?"需重新登录":info.Text;}
   else if(failed||invalid){row.State=Bucket.Attention;row.Result=failed?"记录读取失败":"请核对时间";}
   else if(running){row.State=Bucket.Waiting;row.Result="正在签到";}
-  else if(info!=null&&(info.Code=="SUBMITTED"||info.Code=="ALREADY_TODAY")){row.State=Bucket.Done;row.Result=info.Text;}
+  else if(info!=null&&info.Normal){row.State=Bucket.Done;row.Result=info.Text;}
   else if(history=="success"){row.State=Bucket.Done;row.Result="月历记为成功";}
   else if(history!=null){row.State=Bucket.Attention;row.Result=history=="failed"?"月历记为失败":"结果待核对";}
   else if(review){row.State=Bucket.Attention;row.Result="请核对自动签到范围";}
@@ -248,7 +250,7 @@ internal partial class Dashboard : Window {
   var title=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
   title.Children.Add(RowText(row.Name,"#203A5B",14,true));
   title.Children.Add(RowText(String.Join("  ·  ",new[]{row.Tail,view.Group}.Where(s=>s!="")),"#536883",12));
-  title.Children.Add(RowText(row.Login,"#536883",12));
+  title.Children.Add(RowText(row.Login,row.Login.StartsWith("需登录",StringComparison.Ordinal)?Tints[(int)Bucket.Attention]:"#536883",12));
   var mark=new Border{Child=title,Padding=new Thickness(8,0,0,0),Margin=new Thickness(0,0,8,0),
    BorderThickness=new Thickness(3,0,0,0),BorderBrush=Ink(view.Color==""?"#C0D1E9":view.Color)};
   Grid.SetColumn(mark,2);grid.Children.Add(mark);

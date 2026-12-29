@@ -339,7 +339,7 @@
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <TextBlock x:Name="CurrentAccount" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
         <TextBlock x:Name="CurrentAccountSuffix" Grid.Column="1" FontSize="12" Foreground="#60718A" Margin="5,0,0,0" VerticalAlignment="Center"/>
-        <TextBlock x:Name="CurrentAccountSuccess" Grid.Column="2" Text="✓" FontSize="18" Foreground="#108458" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="今日签到成功"/>
+        <TextBlock x:Name="CurrentAccountSuccess" Grid.Column="2" Text="✓" FontSize="18" Foreground="#108458" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="签到正常"/>
         <Path Grid.Column="3" Data="M0 0 L5 5 L10 0" Margin="10,0,0,0" VerticalAlignment="Center" Stroke="#315679" StrokeThickness="1.6" StrokeLineJoin="Round"/>
        </Grid>
       </Button>

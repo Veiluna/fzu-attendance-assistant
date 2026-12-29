@@ -22,7 +22,8 @@ static class ActivityTests {
    run.Start("开始");
    Check(LocalActivity.Today(a).Code=="RUNNING","只在内存中标记进行中");
    now=now.AddSeconds(12);run.Finish(new ApiResult{Success=true,Diagnostic="SUBMIT_PENDING submit=200"},"已提交");
-   Check(text=="已提交"&&LocalActivity.Today(a).Text.Contains("处理")&&LocalActivity.Today(a).NeedsAttention,"保留原反馈，处理中不显示成功");
+   Check(text=="已提交"&&LocalActivity.Today(a).Text.Contains("处理")&&!LocalActivity.Today(a).NeedsAttention&&
+    !LocalActivity.Today(a).Confirmed,"已提交处理中显示正常，保留原反馈和待确认语义");
    Check(LocalActivity.Today(a).NextRetry=="","成功路径不暗示会自动重试");
    var auth=new RunLog(config,b,"检查连接",null);
    auth.Finish(new ApiResult{Diagnostic="NO_SESSION"},"需要登录");
