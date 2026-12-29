@@ -60,7 +60,7 @@ internal sealed class RunLog {
  static readonly Dictionary<string,string> Fields=new Dictionary<string,string> {
   {"init","初始化"},{"time","校时"},{"check","位置校验"},{"submit","提交"},
   {"geo=OK","服务端围栏匹配"},{"geo=MISS","服务端围栏未匹配"},
-  {"geo=SKIP","跳过服务端围栏校验"},{"geo=ERROR","服务端围栏校验异常"}
+  {"geo=SKIP","跳过服务端围栏校验"}
  };
 
  // stderr 还可能包含运行时警告和原始异常。只取唯一一条符合完整协议的记录。
@@ -111,7 +111,7 @@ internal sealed class RunLog {
  }
  void Write(string code,string diagnostic,bool passive) {
   try {
-   string details="";
+   string details="",warning=null;
    if(diagnostic!=null) {
     var fields=diagnostic.Split(' ');
     // 检查连接只查询状态，原协议即使读取成功也会返回 success=false。
@@ -121,7 +121,12 @@ internal sealed class RunLog {
     var trace=new StringBuilder();
     for(int i=1;i<fields.Length;i++) {
      var field=fields[i];
-     if(field.StartsWith("geo=",StringComparison.Ordinal))trace.Append(" ").Append(Fields[field]);
+     if(field=="geo=ERROR"){
+      // 单列诊断步骤，不向 LocalActivity 再提交一次结果。
+      warning="[WARN] "+context+" [GEO_ERROR] 服务端围栏校验异常"+
+       (String.IsNullOrEmpty(accountKey)?"":" · 标识 "+accountKey);
+     }
+     else if(field.StartsWith("geo=",StringComparison.Ordinal))trace.Append(" ").Append(Fields[field]);
      else {
       int split=field.IndexOf('=');
       trace.Append(" HTTP ").Append(Fields[field.Substring(0,split)]).Append(field.Substring(split));
@@ -134,8 +139,9 @@ internal sealed class RunLog {
    string level;
    switch(code){
     case "START": case "SMS_OK": case "PROBE_OK": case "PROBE_CONFIRMED":
-    case "PROBE_TODAY": case "ALREADY_TODAY": case "SUBMITTED": case "RESULT_OK": case "CANCELLED": level="INFO";break;
-    case "PROBE_EXISTING": case "PROBE_PENDING": case "ALREADY": case "PROCESSING": case "SUBMIT_PENDING": case "AMBIGUOUS": case "SUBMIT_UNCONFIRMED":
+    case "PROBE_TODAY": case "ALREADY_TODAY": case "SUBMITTED": case "RESULT_OK": case "CANCELLED":
+    case "PROBE_EXISTING": case "ALREADY": case "SUBMIT_PENDING": level="INFO";break;
+    case "PROBE_PENDING": case "PROCESSING": case "AMBIGUOUS": case "SUBMIT_UNCONFIRMED":
     case "LOCAL_WINDOW": case "NOT_OPEN": case "ENDED": case "NO_PLAN":
     case "AUTH_REQUIRED": case "NO_SESSION": case "OUTSIDE": case "NO_FENCE":
     case "RESULT_UNKNOWN": case "INCOMPLETE": level="WARN";break;
@@ -143,7 +149,7 @@ internal sealed class RunLog {
    }
    string duration=code=="START"?"":" 耗时 "+elapsed.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)+" ms";
    string extra=LocalActivity.Observe(accountKey,action,started,code);
-   Store.WriteLog("["+level+"] "+context+" ["+code+"] "+reason+details+duration+extra,passive);
+   Store.WriteLog("["+level+"] "+context+" ["+code+"] "+reason+details+duration+extra,passive,warning);
   } catch { /* 日志故障不得中断调度、日历或界面 */ }
  }
 }

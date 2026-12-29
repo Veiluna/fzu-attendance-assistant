@@ -155,7 +155,16 @@ internal static class OverviewTests {
     Check(view.Find<Border>("OverviewBatch").Visibility==Visibility.Visible,"选择后未提供批量操作");
     view.Find<TextBox>("OverviewGroupName").Text="新分组";
     view.Find<Button>("OverviewSetGroup").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-    view.Find<ComboBox>("OverviewColor").Text="#2266AA";
+    var color=view.Find<ComboBox>("OverviewColor");
+    color.ApplyTemplate();
+    var editor=color.Template.FindName("PART_EditableTextBox",color) as TextBox;
+    Check(editor!=null&&editor.Visibility==Visibility.Visible&&editor.MinHeight<32,"颜色编辑框须适配紧凑工具栏");
+    color.SelectedIndex=1;
+    Check(color.Text=="海蓝"&&editor.Text=="海蓝"&&color.ItemTemplate!=null,"带色样的选项仍显示原有颜色名");
+    view.Find<Button>("OverviewSetColor").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    Check(AccountGroups.Load().For(existing.Id).Color=="#3475D0","色样和保存值一致");
+    editor.Text="#2266AA";
+    Check(color.Text=="#2266AA","手输颜色同步至下拉框");
     view.Find<Button>("OverviewSetColor").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     var savedLayout=AccountGroups.Load();
     Check(savedLayout.For(existing.Id).Group=="新分组"&&savedLayout.For(existing.Id).Color=="#2266AA"&&savedLayout.For(onlyHere.Id).Group=="","筛选内全选误改隐藏账号或自定义颜色未保存");

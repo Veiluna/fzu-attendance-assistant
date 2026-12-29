@@ -640,19 +640,24 @@ internal static partial class Store {
   return completed;
  }
  public static bool MaintainLog() { Enter(); try { return MaintainCore(Now()); } catch(Exception error) { Diagnostic("日志维护失败",error); return false; } finally { Gate.ReleaseMutex(); } }
- static void AppendLog(DateTime now,string message) {
+ static string LogLine(DateTime now,string message) {
   string line=(message??"").Replace('\r',' ').Replace('\n',' ').Replace('\u2028',' ').Replace('\u2029',' ');
-  File.AppendAllText(FilePath("运行日志.txt"),now.ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+line+Environment.NewLine,Encoding.UTF8);
+  return now.ToString("yyyy-MM-dd HH:mm:ss ",CultureInfo.InvariantCulture)+line+Environment.NewLine;
+ }
+ static void AppendLog(DateTime now,string message,string warning=null) {
+  // 两个步骤共用时间戳和一次写入，分别清理换行，最终结果始终在后。
+  string prefix=warning==null?"":LogLine(now,warning);
+  File.AppendAllText(FilePath("运行日志.txt"),prefix+LogLine(now,message),Encoding.UTF8);
  }
  public static void Log(string message) { WriteLog("[WARN] [系统] "+message,false); }
- internal static void WriteLog(string message,bool passive) {
+ internal static void WriteLog(string message,bool passive,string warning=null) {
   bool held=false;
   try {
    // 新增的取消、空响应记录不等待互斥锁，也不额外触发历史维护和清理。
    if(passive) { try { held=Gate.WaitOne(0); } catch(AbandonedMutexException) { held=true; } if(!held)return; }
    else { Enter(); held=true; }
    var now=Now(); if(!passive)MaintainCore(now);
-   AppendLog(now,message);
+   AppendLog(now,message,warning);
   } catch(Exception error) { if(held)Diagnostic("运行日志写入失败",error); }
   finally { if(held)Gate.ReleaseMutex(); }
  }

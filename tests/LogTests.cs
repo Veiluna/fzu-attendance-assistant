@@ -19,9 +19,52 @@ internal static class LogTests {
   Store.SetTestRoot(root);Store.Clock=delegate{return today;};
   try{
    string path=Store.FilePath("运行日志.txt");
-   Preferences(path);Diagnostics(path);Interaction(path);
+   var geoSteps=Levels(path);
+   Preferences(path);Diagnostics(path);Interaction(path,geoSteps);
    Console.WriteLine("LogTests 通过");
   }finally{Store.Clock=clock;Store.SetTestRoot(null);}
+ }
+ static string[] Levels(string path){
+  var a=new Account{ApiAccount="offline-log-level",Label="private-label"};
+  var config=new Config();config.Accounts.Add(a);
+  Action<string,bool,string> finish=(action,success,frame)=>{
+   var run=new RunLog(config,a,action,null);
+   run.Start("开始");
+   run.Finish(new ApiResult{Success=success,Diagnostic=RunLog.ReadDiagnostic("FZU1 "+frame)},"完成");
+  };
+  finish("自动签到",true,"SUBMIT_PENDING check=200 geo=ERROR submit=200 init=200");
+  var rows=File.ReadAllLines(path).Select(line=>new LogRow(line)).ToArray();
+  var group=LogRow.Group(rows,new LogRow[0]).Single();
+  Check(group.Level=="INFO"&&group.Result=="SUBMIT_PENDING"&&group.Detail.Contains("仍在处理"),"提交后处理中应为 INFO");
+  Check(group.Steps.Length==3&&rows[1].Level=="WARN"&&rows[1].Result=="GEO_ERROR"&&
+   rows[1].Key==LocalActivity.Key(a)&&group.StepLabel.Contains("含异常"),"围栏异常归入同一操作，不覆盖最后的提交结果");
+  Check(group.Detail.Contains("HTTP 提交=200")&&!group.Detail.Contains("围栏校验异常"),"围栏警告单列，保留请求状态");
+  var info=LocalActivity.Today(a);
+  Check(info.Code=="SUBMIT_PENDING"&&!info.Confirmed&&info.Failures==1&&info.NextRetry=="","围栏警告不能多记回执或改变冷却");
+  finish("手动签到",true,"ALREADY init=200");
+  finish("检查连接",false,"PROBE_EXISTING init=200");
+  rows=File.ReadAllLines(path).Select(line=>new LogRow(line)).ToArray();
+  foreach(var code in new[]{"ALREADY","PROBE_EXISTING"}){
+   var result=rows.Single(r=>r.Result==code);
+   Check(result.Level=="INFO"&&result.Detail.Contains("日期未确认为今天"),code+" 保留日期提示");
+  }
+  info=LocalActivity.Today(a);
+  Check(info.Code=="ALREADY"&&!info.Confirmed&&info.NextRetry=="22:05:00","检查连接不能确认日期或覆盖签到，仍有五分钟冷却");
+  finish("自动签到",true,"SUBMITTED geo=MISS submit=200");
+  finish("自动签到",false,"SUBMIT_FAILED geo=ERROR geo=ERROR submit=500");
+  Store.Log("更新连接失败：example.invalid；HTTP=403");
+  rows=File.ReadAllLines(path).Select(line=>new LogRow(line)).ToArray();
+  Check(rows.Count(r=>r.Result=="GEO_ERROR")==2&&rows.Single(r=>r.Result=="SUBMITTED").Detail.Contains("围栏未匹配"),"异常每次操作只记一次，未匹配不算异常");
+  Check(rows.Single(r=>r.Result=="SUBMIT_FAILED").Level=="ERROR"&&rows.Last().Level=="WARN","提交失败与系统更新日志等级");
+  string zip=Store.FilePath("levels.zip");
+  LogsDiagnostics.Export(path,zip,today,7);
+  using(var file=File.OpenRead(zip))
+  using(var archive=new ZipArchive(file,ZipArchiveMode.Read))
+  using(var reader=new StreamReader(archive.Entries.Single().Open())){
+   string csv=reader.ReadToEnd();
+   Check(csv.Contains(",WARN,自动签到,GEO_ERROR")&&csv.Contains(",INFO,自动签到,SUBMIT_PENDING")&&!csv.Contains(a.ApiAccount),"诊断包保留脱敏围栏事件及结果");
+  }
+  return group.Steps.Select(step=>step.Text).ToArray();
  }
  static void Preferences(string path){
   foreach(int days in new[]{7,14,30}){
@@ -70,7 +113,7 @@ internal static class LogTests {
   }while(watch.ElapsedMilliseconds<6000);
   throw new Exception(reason);
  }
- static void Interaction(string path){
+ static void Interaction(string path,string[] geoSteps){
   File.WriteAllLines(path,new[]{first,legacy,first.Replace("abc123abc123","fff123fff123"),"2026-12-07 22:00:01 旧版普通记录"});
   var view=new Dashboard(new Config());
   try{
@@ -78,11 +121,26 @@ internal static class LogTests {
    var rows=view.Find<ListBox>("LogRows");
    Pump(view,()=>rows.Items.Count==4,"同序号或同操作号的不同标识及旧匿名记录不混合");
    var filter=view.Find<ComboBox>("LogAccount");
+   foreach(var box in new[]{filter,view.Find<ComboBox>("LogRetention")}){
+    var frame=box.Template.FindName("DropFrame",box) as Border;
+    Check(frame!=null&&frame.CornerRadius.TopLeft==8,"下拉框沿用按钮圆角 "+box.Name);
+    var toggle=(System.Windows.Controls.Primitives.ToggleButton)box.Template.FindName("DropToggle",box);
+    box.IsDropDownOpen=true;
+    Pump(view,()=>box.IsDropDownOpen&&box.ItemContainerGenerator.ContainerFromIndex(box.SelectedIndex)!=null,"打开下拉菜单 "+box.Name);
+    var item=(ComboBoxItem)box.ItemContainerGenerator.ContainerFromIndex(box.SelectedIndex);
+    item.ApplyTemplate();
+    var mark=item.Template.FindName("SelectedMark",item) as FrameworkElement;
+    Check(toggle.IsChecked==true&&mark!=null&&mark.Visibility==Visibility.Visible,"列表标明已选项 "+box.Name);
+    box.IsDropDownOpen=false;
+    Check(toggle.IsChecked==false,"关闭菜单后箭头状态同步");
+   }
    filter.SelectedValue="abc123abc123";
    Check(rows.Items.Count==1&&((LogRow)rows.Items[0]).Result=="START","稳定编号筛选");
    Check(LogPreferences.Load().Account=="abc123abc123","按账号保存匿名筛选");
    rows.SelectedIndex=0;
    Click(view,"PauseLogs");
+   var retention=view.Find<ComboBox>("LogRetention");
+   Check(!retention.IsEnabled&&((Grid)retention.Template.FindName("DropRoot",retention)).Opacity<1,"暂停时下拉框显示为禁用");
    File.AppendAllText(path,second+Environment.NewLine);
    var wait=System.Diagnostics.Stopwatch.StartNew();
    Pump(view,()=>wait.ElapsedMilliseconds>=1300,"暂停刷新");
@@ -103,6 +161,14 @@ internal static class LogTests {
    filter.SelectedIndex=0;
    view.Find<CheckBox>("LogIssues").IsChecked=true;
    Check(rows.Items.Count==2,"仅异常保留警告和错误，匿名普通文本不猜测");
+   view.Find<ListBox>("LogLevel").SelectedIndex=2;
+   view.Find<TextBox>("LogSearch").Text="GEO_ERROR";
+   Check(rows.Items.Count==0,"历史记录无围栏异常");
+   File.AppendAllLines(path,geoSteps);
+   Pump(view,()=>rows.Items.Count==1,"警告筛选能找到含围栏异常的操作");
+   var grouped=(LogRow)rows.Items[0];
+   Check(grouped.Level=="INFO"&&grouped.Result=="SUBMIT_PENDING"&&grouped.Steps.Length==3,"筛选警告不丢失最终结果");
+   view.Find<TextBox>("LogSearch").Text="";
    view.Find<ListBox>("LogLevel").SelectedIndex=3;
    Check(rows.Items.Count==1&&LogPreferences.Load().Level=="ERROR"&&LogPreferences.Load().Issues,"等级与异常交集及保存");
    var reopened=new Dashboard(new Config());

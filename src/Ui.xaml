@@ -35,6 +35,144 @@
   <Style TargetType="TextBox"><Setter Property="Padding" Value="11,10"/><Setter Property="Background" Value="#F8FAFC"/><Setter Property="BorderBrush" Value="#D9E1EC"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="MinHeight" Value="40"/></Style>
   <Style TargetType="PasswordBox"><Setter Property="Padding" Value="11,10"/><Setter Property="Background" Value="#F8FAFC"/><Setter Property="BorderBrush" Value="#D9E1EC"/><Setter Property="MinHeight" Value="40"/></Style>
 
+  <Style x:Key="DropOption" TargetType="ComboBoxItem">
+   <Setter Property="Foreground" Value="#2A466B"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ComboBoxItem">
+      <Border x:Name="Option" Background="Transparent" CornerRadius="6" MinHeight="32" Padding="9,5" Margin="0,1">
+       <DockPanel VerticalAlignment="Center">
+        <Path x:Name="SelectedMark" DockPanel.Dock="Right" Margin="10,0,1,0" VerticalAlignment="Center"
+              Data="M1,5 L4.5,8.5 11,1.5" Stroke="#245CD3" StrokeThickness="1.8" StrokeLineJoin="Round"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Hidden"/>
+        <ContentPresenter VerticalAlignment="Center"/>
+       </DockPanel>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsSelected" Value="True">
+        <Setter TargetName="Option" Property="Background" Value="#E6EEFF"/>
+        <Setter TargetName="SelectedMark" Property="Visibility" Value="Visible"/>
+        <Setter Property="Foreground" Value="#174BA5"/>
+       </Trigger>
+       <Trigger Property="IsHighlighted" Value="True">
+        <Setter TargetName="Option" Property="Background" Value="#EFF5FF"/>
+       </Trigger>
+       <Trigger Property="IsEnabled" Value="False">
+        <Setter TargetName="Option" Property="Opacity" Value="0.5"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Foreground" Value="#2A466B"/>
+   <Setter Property="Background" Value="White"/>
+   <Setter Property="BorderBrush" Value="#D9E1EC"/>
+   <Setter Property="MinHeight" Value="32"/>
+   <Setter Property="MaxDropDownHeight" Value="248"/>
+   <Setter Property="ItemContainerStyle" Value="{StaticResource DropOption}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ComboBox">
+      <Grid x:Name="DropRoot" SnapsToDevicePixels="True">
+       <Border x:Name="DropFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+               BorderThickness="1" CornerRadius="8"/>
+       <ToggleButton x:Name="DropToggle" Focusable="False" ClickMode="Press" Cursor="Hand"
+                     IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+        <ToggleButton.Template>
+         <ControlTemplate TargetType="ToggleButton">
+          <Border Background="Transparent"/>
+         </ControlTemplate>
+        </ToggleButton.Template>
+       </ToggleButton>
+       <ContentPresenter x:Name="Choice" Margin="10,0,29,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                         Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                         ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                         ClipToBounds="True"/>
+       <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Style="{x:Null}" BorderThickness="0"
+                Background="Transparent" Foreground="{TemplateBinding Foreground}" IsReadOnly="{TemplateBinding IsReadOnly}"
+                Margin="8,2,29,2" Padding="0" VerticalContentAlignment="Center"/>
+       <Path x:Name="Chevron" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center"
+             Margin="0,0,11,0" Data="M1,1 L5.5,5.5 10,1" Stroke="#607895" StrokeThickness="1.6"
+             StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+       <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+              HorizontalOffset="-6" VerticalOffset="-2" IsOpen="{TemplateBinding IsDropDownOpen}">
+        <Border Background="White" BorderBrush="#C9D8EB" BorderThickness="1" CornerRadius="10" Margin="6" Padding="4"
+                MinWidth="{Binding ActualWidth, ElementName=DropRoot}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+         <Border.Effect><DropShadowEffect Color="#172841" Opacity="0.14" BlurRadius="10" ShadowDepth="2"/></Border.Effect>
+         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" CanContentScroll="True">
+          <ScrollViewer.Resources>
+           <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="13"/>
+            <Setter Property="Template">
+             <Setter.Value>
+              <ControlTemplate TargetType="ScrollBar">
+               <ControlTemplate.Resources>
+                <Style TargetType="RepeatButton">
+                 <Setter Property="Focusable" Value="False"/>
+                 <Setter Property="Template">
+                  <Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value>
+                 </Setter>
+                </Style>
+               </ControlTemplate.Resources>
+               <Track x:Name="PART_Track" IsDirectionReversed="True">
+                <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageUpCommand}"/></Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                 <Thumb>
+                  <Thumb.Template>
+                   <ControlTemplate TargetType="Thumb">
+                    <Border Background="Transparent" Padding="4,1,3,1">
+                     <Border x:Name="Grip" Background="#B8C9DE" CornerRadius="3"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#7796BD"/></Trigger>
+                     <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#467FE2"/></Trigger>
+                    </ControlTemplate.Triggers>
+                   </ControlTemplate>
+                  </Thumb.Template>
+                 </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageDownCommand}"/></Track.IncreaseRepeatButton>
+               </Track>
+              </ControlTemplate>
+             </Setter.Value>
+            </Setter>
+           </Style>
+          </ScrollViewer.Resources>
+          <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+         </ScrollViewer>
+        </Border>
+       </Popup>
+      </Grid>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsEditable" Value="True">
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter TargetName="Choice" Property="Visibility" Value="Collapsed"/>
+        <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+       </Trigger>
+       <Trigger Property="IsMouseOver" Value="True">
+        <Setter TargetName="DropFrame" Property="BorderBrush" Value="#91B3E2"/>
+        <Setter TargetName="Chevron" Property="Stroke" Value="#245CD3"/>
+       </Trigger>
+       <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter TargetName="DropFrame" Property="BorderBrush" Value="#245CD3"/>
+       </Trigger>
+       <Trigger Property="IsDropDownOpen" Value="True">
+        <Setter TargetName="DropFrame" Property="BorderBrush" Value="#467FE2"/>
+        <Setter TargetName="Chevron" Property="Stroke" Value="#245CD3"/>
+        <Setter TargetName="Chevron" Property="Data" Value="M1,5.5 L5.5,1 10,5.5"/>
+       </Trigger>
+       <Trigger Property="IsEnabled" Value="False">
+        <Setter TargetName="DropRoot" Property="Opacity" Value="0.55"/>
+        <Setter TargetName="DropFrame" Property="Background" Value="#F4F6FA"/>
+       </Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
   <Style x:Key="Navigation" TargetType="Button">
    <Setter Property="Foreground" Value="#D1DDF2"/>
    <Setter Property="Background" Value="Transparent"/>
@@ -279,7 +417,7 @@
       </DockPanel>
       <DockPanel Grid.Row="1" Margin="0,5,0,8">
        <Button x:Name="ExportLogs" Content="导出诊断包" DockPanel.Dock="Right" Padding="9,6" FontSize="13" ToolTip="导出保留期内所有账号的时间、等级、操作类别和事件代码，不受筛选限制。不含账号、标识和日志正文。"/>
-       <ComboBox x:Name="LogRetention" DockPanel.Dock="Right" Width="98" Margin="0,0,8,0" FontSize="13" VerticalContentAlignment="Center" AutomationProperties.Name="日志保留天数" ToolTip="调整可查看天数。下次每日维护时清除过期日志，已清除的记录无法恢复。">
+       <ComboBox x:Name="LogRetention" DockPanel.Dock="Right" Width="114" Margin="0,0,8,0" FontSize="13" VerticalContentAlignment="Center" AutomationProperties.Name="日志保留天数" ToolTip="调整可查看天数。下次每日维护时清除过期日志，已清除的记录无法恢复。">
         <ComboBoxItem Content="保留 7 天"/><ComboBoxItem Content="保留 14 天"/><ComboBoxItem Content="保留 30 天"/>
        </ComboBox>
        <CheckBox x:Name="LogIssues" DockPanel.Dock="Right" Margin="10,0,12,0" VerticalAlignment="Center" FontSize="13" Content="仅异常" ToolTip="只显示包含警告或错误的操作。"/>
@@ -492,7 +630,16 @@
          <TextBox x:Name="OverviewGroupName" MinHeight="32" FontSize="13" Padding="7,4" MaxLength="24" AutomationProperties.Name="分组名，留空移出分组"/>
          <TextBlock x:Name="OverviewGroupHint" Text="组名，留空移出" FontSize="12" Foreground="#60718A" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
          <Button x:Name="OverviewSetGroup" Grid.Column="1" Content="设置分组" Style="{StaticResource OverviewTool}"/>
-         <ComboBox x:Name="OverviewColor" Grid.Column="2" Margin="9,0,0,0" IsEditable="True" VerticalContentAlignment="Center" FontSize="13" ToolTip="选择颜色或输入 #RRGGBB" AutomationProperties.Name="选择或输入颜色值"/>
+         <ComboBox x:Name="OverviewColor" Grid.Column="2" Margin="9,0,0,0" IsEditable="True" TextSearch.TextPath="Name" VerticalContentAlignment="Center" FontSize="13" ToolTip="选择颜色或输入 #RRGGBB" AutomationProperties.Name="选择或输入颜色值">
+          <ComboBox.ItemTemplate>
+           <DataTemplate>
+            <StackPanel Orientation="Horizontal">
+             <Ellipse Width="12" Height="12" Margin="0,0,8,0" Fill="{Binding Swatch}" Stroke="#302A466B"/>
+             <TextBlock Text="{Binding Name}"/>
+            </StackPanel>
+           </DataTemplate>
+          </ComboBox.ItemTemplate>
+         </ComboBox>
          <Button x:Name="OverviewSetColor" Grid.Column="3" Content="设置颜色" Style="{StaticResource OverviewTool}"/>
         </Grid>
        </StackPanel>

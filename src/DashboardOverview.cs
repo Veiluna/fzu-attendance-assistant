@@ -51,7 +51,8 @@ internal partial class Dashboard : Window {
    EditLayout(delegate(AccountGroups updated){foreach(string id in picked)updated.For(id).Group=name;});
   });
   var color=Find<ComboBox>("OverviewColor");
-  color.ItemsSource=ColorNames;color.SelectedIndex=0;
+  color.ItemsSource=ColorNames.Select((name,i)=>new {Name=name,Swatch=ColorValues[i]==""?"Transparent":ColorValues[i]}).ToArray();
+  color.SelectedIndex=0;
   Hook("OverviewSetColor",delegate{
    string value=color.Text.Trim();int index=Array.IndexOf(ColorNames,value);
    if(index>=0)value=ColorValues[index];
