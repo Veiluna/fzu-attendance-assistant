@@ -132,7 +132,41 @@ internal sealed partial class CloudSync {
   if(!a.Plans.TryGetValue(date,out time))return "默认 "+a.Time;
   return time=="skip"?"跳过":time;
  }
- static string ComparePlans(Config here,Config there,Dictionary<string,string[]> remote,string today,string mode,long revision){
+ static void AppendDates(StringBuilder summary,Account account,Dictionary<string,string[]> scope,string today){
+  string[] dates;
+  if(scope==null||!scope.TryGetValue(account.Id,out dates))dates=new string[0];
+  foreach(var date in account.Plans.Keys.Where(d=>String.CompareOrdinal(d,today)>=0).OrderBy(d=>d,StringComparer.Ordinal))
+   summary.AppendLine("  "+date+"   "+Override(account,date)+(dates.Contains(date)?"（指定）":""));
+ }
+ // A roster change needs a versioned write even when the user chooses cloud
+ // schedules. Keep the conflict on disk until that exact write is acknowledged.
+ sealed class RosterMerge {
+  internal CloudBinding Binding;
+  internal string Day,Digest;
+  internal Config Plan;
+ }
+ RosterMerge previewMerge;
+ static Config MergeAccounts(Config here,Config there,Dictionary<string,string[]> remote,string today){
+  Dictionary<string,string[]> scope;
+  var merged=LocalChoice(here,today,out scope);
+  merged.AutomationEnabled=there.AutomationEnabled;
+  var cloud=there.Accounts.ToDictionary(a=>a.Id,StringComparer.Ordinal);
+  for(int i=0;i<merged.Accounts.Count;i++){
+   var local=merged.Accounts[i];
+   Account match;
+   if(!cloud.TryGetValue(local.Id,out match)){
+    // Old services could return a one-day enabled bit without its bounds.
+    if(here.Cloud.Scope==null&&here.Cloud.Revision>0)local.Enabled=false;
+    continue;
+   }
+   merged.Accounts[i]=match;
+   scope.Remove(match.Id);
+   string[] dates;
+   if(remote.TryGetValue(match.Id,out dates))scope.Add(match.Id,dates);
+  }
+  return merged;
+ }
+ static string ComparePlans(Config here,Config there,Dictionary<string,string[]> remote,string today,string mode,long revision,Config merge){
   var summary=new StringBuilder();
   bool keepLocal=mode=="local";
   bool restoreScope=keepLocal&&here.Cloud.Scope!=null;
@@ -140,18 +174,34 @@ internal sealed partial class CloudSync {
    Dictionary<string,string[]> desired;
    here=LocalChoice(here,today,out desired);
   }
-  summary.AppendLine(keepLocal?"用本机计划覆盖云端第 "+revision+" 版？":"将云端第 "+revision+" 版应用到本机？");
-  summary.AppendLine("下方按 本机 → 云端 列出差异。"+(keepLocal?"保留左侧。":"保留右侧。"));
+  if(merge!=null){
+   summary.AppendLine("合并账号并同步到云端（第 "+revision+" 版）");
+   summary.AppendLine("以本机的 "+here.Accounts.Count+" 个账号及顺序为准。总开关和共有账号使用云端计划，仅本机有的账号上传本机计划。");
+   summary.AppendLine("按账号 ID 匹配。同名账号删除后重建，不继承旧计划。请核对下方新增和移除项。");
+  }else summary.AppendLine(keepLocal?"用本机计划覆盖云端第 "+revision+" 版？":"将云端第 "+revision+" 版应用到本机？");
+  summary.AppendLine("下方按 本机 → 云端 列出差异。"+(keepLocal?"保留左侧。":"共有账号保留右侧。"));
   if(restoreScope)summary.AppendLine("使用本机时将恢复下列指定日期范围。过期授权自动移除，无剩余日期的账号暂停。");
   else if(keepLocal)summary.AppendLine("旧后台未提供本机范围。相同开关保留云端有效日期，不同开关改为每天或暂停。");
   summary.AppendLine("总开关   "+Power(here.AutomationEnabled)+" → "+Power(there.AutomationEnabled));
   var known=new HashSet<string>(here.Accounts.Select(a=>a.Id));
-  int removed=there.Accounts.Count(a=>!known.Contains(a.Id));
-  if(removed>0)summary.AppendLine("云端有 "+removed+" 个账号不在本机列表中，其安排将从云端移除。");
+  for(int i=0;i<there.Accounts.Count;i++){
+   var old=there.Accounts[i];
+   if(known.Contains(old.Id))continue;
+   summary.AppendLine("将移除云端第 "+(i+1)+" 个账号的计划 · "+LocalActivity.Key(old)+" · "+Mode(old,remote)+" · "+old.Time);
+   AppendDates(summary,old,remote,today);
+  }
   for(int i=0;i<here.Accounts.Count;i++){
    var a=here.Accounts[i];var b=there.Accounts.FirstOrDefault(other=>other.Id==a.Id);
    string title="账号 "+(i+1)+" · "+LocalActivity.Key(a);
-   if(b==null){summary.AppendLine(title+"  仅本机存在，将新增至云端计划。");continue;}
+   if(b==null){
+    var added=merge==null?a:merge.Accounts[i];
+    var addedScope=merge==null?here.Cloud.Scope:merge.Cloud.Scope;
+    summary.AppendLine(title+(a.Label.Length==0?"":" · "+a.Label.Replace("\r"," ").Replace("\n"," "))+"  将新增至云端计划 · "+
+     Mode(added,addedScope)+" · "+added.Time);
+    AppendDates(summary,added,addedScope,today);
+    if(merge!=null&&here.Cloud.Scope==null&&here.Cloud.Revision>0&&a.Enabled)summary.AppendLine("  原日期范围未知，先暂停此账号。");
+    continue;
+   }
    string left=Mode(a,here.Cloud.Scope),right=Mode(b,remote);
    var lines=new List<string>();
    if(left!=right)lines.Add("方式   "+left+" → "+right);
@@ -174,6 +224,7 @@ internal sealed partial class CloudSync {
   return summary.ToString();
  }
  internal async Task<string> Preview(string choice){
+  previewMerge=null;
   var binding=config.Cloud;
   if(binding==null||binding.ConflictRevision==0||running||managing||blocked()||(choice!="local"&&choice!="remote"))return null;
   var cutoff=Day(Store.Now());var before=Digest(config);
@@ -195,14 +246,31 @@ internal sealed partial class CloudSync {
    var template=new Config();
    foreach(var row in rows){
     var id=Fields(row,"id","enabled","time","plans")["id"] as string;
-    if(id==null||!Regex.IsMatch(id,@"\A[a-fA-F0-9]{32}\z")||!ids.Add(id))throw new InvalidDataException();
+    if(id==null||id==Guid.Empty.ToString("N")||!Regex.IsMatch(id,@"\A[a-fA-F0-9]{32}\z")||!ids.Add(id))throw new InvalidDataException();
     template.Accounts.Add(new Account{Id=id});
    }
-   if(choice=="remote"&&!config.Accounts.Select(a=>a.Id).SequenceEqual(template.Accounts.Select(a=>a.Id))){
-    status("账号列表或顺序不同，无法直接应用云端计划。请先核实绑定，或预览使用本机计划。",true);return null;
-   }
    var plan=ParsePlan(template,data["plan"],cutoff);
-   return ComparePlans(config,plan,ReadScope(data["scope"],plan,cutoff),cutoff,choice,rev);
+   var scope=ReadScope(data["scope"],plan,cutoff);
+   // A local overwrite without scope can preserve dates only for IDs that
+   // still exist on the server. Never publish an unknown bit as daily.
+   if(choice=="local"&&binding.Scope==null&&binding.Revision>0){
+    var unknown=config.Accounts.Where(a=>a.Enabled&&!plan.Accounts.Any(b=>b.Id==a.Id))
+     .Select(a=>(config.Accounts.IndexOf(a)+1).ToString(Inv)).ToArray();
+    if(unknown.Length>0){
+     status("云端缺少本机第 "+String.Join("、",unknown)+" 个账号，原日期范围未知。请先暂停这些账号再使用本机计划。",true);return null;
+    }
+   }
+   Config merge=null;
+   if(choice=="remote"&&!config.Accounts.Select(a=>a.Id).SequenceEqual(plan.Accounts.Select(a=>a.Id))){
+    if(plan.Accounts.Count>0&&!config.Accounts.Any(a=>plan.Accounts.Any(b=>b.Id==a.Id))){
+     status("两端没有相同的账号 ID。请核实设备绑定，确认要替换全部云端计划时请选择「使用本机计划」。",true);return null;
+    }
+    if(plan.Accounts.Any(a=>scope.ContainsKey(a.Id)&&(scope[a.Id].Length==0||scope[a.Id].Contains(cutoff)!=a.Enabled)))throw new InvalidDataException();
+    merge=MergeAccounts(config,plan,scope,cutoff);
+   }
+   var prompt=ComparePlans(config,plan,scope,cutoff,choice,rev,merge);
+   if(merge!=null)previewMerge=new RosterMerge{Binding=binding,Day=cutoff,Digest=before,Plan=merge};
+   return prompt;
   }catch{
    if(binding==config.Cloud)status("未取得可核对的计划，已保留双方数据。请检查网络和后台版本。",true);
    return null;

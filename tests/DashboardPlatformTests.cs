@@ -7,9 +7,11 @@ using System.Windows;
 using System.Windows.Controls;
 namespace FzuAttendance {
 internal static class DashboardPlatformTests {
- static void Check(bool value,string message){if(!value)throw new Exception("联动界面："+message);}
+ static int checks;
+ static void Check(bool value,string message){if(!value)throw new Exception("联动界面："+message);checks++;}
  static void Click(Dashboard view,string name){view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
  internal static void Run(string root){
+  checks=0;
   var previous=Store.Clock;
   Store.SetTestRoot(root);
   var now=new DateTime(2026,12,26,23,58,0);
@@ -77,6 +79,9 @@ internal static class DashboardPlatformTests {
    view.CloudStatus("计划冲突",true);string sent="";
    view.SyncCloud=s=>sent=s;
    view.PreviewCloud=choice=>Task.FromResult("云端默认时间 22:25");
+   view.Ask=(message,style)=>MessageBoxResult.No;
+   Click(view,"UseRemotePlan");
+   Check(sent=="","取消云端计划预览不执行同步");
    view.Ask=(message,style)=>{prompt=message;return MessageBoxResult.Yes;};
    Click(view,"UseRemotePlan");
    Check(sent=="remote"&&prompt.Contains("22:25"),"要求预览后再应用");
@@ -105,7 +110,7 @@ internal static class DashboardPlatformTests {
     pending.Find<CheckBox>("CloudEnabled").IsChecked=false;Click(pending,"SaveCloudSettings");
     Check(unbound==0,"解绑确认期间计划范围变化，旧确认不能执行");
    }finally{pending.Ask=delegate{return MessageBoxResult.No;};pending.Close();}
-   Console.WriteLine("DashboardPlatformTests: 26 checks passed");
+   Console.WriteLine("DashboardPlatformTests: "+checks+" checks passed");
   }finally{view.Ask=delegate{return MessageBoxResult.No;};view.Close();Store.Clock=previous;Store.SetTestRoot(null);}
  }
 }

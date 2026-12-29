@@ -102,6 +102,99 @@ internal static class PlatformTests {
   await client.Tick();Check(requests==2,"状态戳变化立即检查收件箱");
   await client.Tick(true);Check(requests==3,"手动检查跳过缓存");
  }
+ static async Task AccountMerge(string root){
+  Store.SetTestRoot(root);
+  var c=new Config();
+  for(int i=1;i<=27;i++)c.Accounts.Add(new Account{Label=i+"号",ApiAccount="private-"+i,Time="21:13"});
+  var old=c.Accounts[26];old.Enabled=true;old.Time="23:57";old.Plans[today]="23:58";
+  Store.Save(c);
+  var sync=new CloudSync(c,()=>false,()=>{},(m,k)=>{});
+  Check(sync.Configure(true,"https://invalid.example","school",new string('b',64)),"合并测试绑定");
+  Dictionary<string,object> cloud=null;
+  sync.Send=(binding,body)=>{
+   cloud=(Dictionary<string,object>)Decode(body)["plan"];
+   return Task.FromResult(Ok(new{revision=1,plan=cloud,scope=new{},deliveryStamp=stamp}));
+  };
+  await sync.Poll("normal");
+  Store.RemoveAccount(c,old);
+  var replacement=new Account{Label="27号",ApiAccount="private-27",ApiSecret="new-secret",Time="22:27"};
+  var added=new Account{Label="28号",ApiAccount="private-28",Time="22:28",Enabled=true};
+  added.Plans[today]="skip";c.Accounts.Add(replacement);c.Accounts.Add(added);Store.Save(c);
+  var rows=(object[])cloud["accounts"];
+  Array.Reverse(rows);cloud["enabled"]=false;
+  var common=(Dictionary<string,object>)rows[26];
+  common["time"]="22:01";common["plans"]=new Dictionary<string,string>{{"2026-12-28","22:02"}};
+  var scope=new Dictionary<string,string[]>{{c.Accounts[0].Id,new[]{"2026-12-28"}},{old.Id,new[]{today}}};
+  var revision=2;
+  sync.Send=(binding,body)=>Task.FromResult(new CloudResponse(409,Store.Json.Serialize(new{error="conflict",revision})));
+  sync.FetchSnapshot=binding=>Task.FromResult(Ok(new{revision,plan=cloud,scope}));
+  await sync.Poll("normal");
+  var prompt=await sync.Preview("remote");
+  Check(prompt!=null&&prompt.Contains("27号")&&prompt.Contains("28号")&&prompt.Contains("移除")&&prompt.Contains("22:01")&&
+   !prompt.Contains("private-")&&!prompt.Contains("new-secret"),"同名重建和新增账号可预览，明确云端移除和本机新增");
+  Check(prompt.Contains(today+"   23:58（指定）")&&prompt.Contains(today+"   跳过"),"预览列出移除和新增账号的日期例外");
+  Check(!sync.Ready&&Store.Read().Cloud.ConflictRevision==2&&c.AutomationEnabled,"预览没有覆盖任何一端");
+  var previous=Store.Clock;
+  try{
+   Store.Clock=()=>previous().AddDays(1);
+   revision=3;await sync.Poll("remote");
+   Check(c.Cloud.ConflictRevision==2,"隔日不能提交昨日的合并");
+  }finally{Store.Clock=previous;}
+  revision=2;
+  Check(await sync.Preview("remote")!=null,"当日重新预览");
+  revision=3;await sync.Poll("remote");
+  Check(!sync.Ready&&c.Cloud.ConflictRevision==3&&c.Accounts[0].Time=="21:13"&&c.AutomationEnabled,"合并遇版本冲突不能先改本机");
+  Check(await sync.Preview("remote")!=null,"重新核对最新版本");
+  string attempted=null;
+  sync.Send=(binding,body)=>{attempted=body;throw new IOException();};
+  await sync.Poll("remote");
+  Check(attempted!=null&&!attempted.Contains(old.Id)&&!attempted.Contains("private-")&&!attempted.Contains("new-secret")&&!attempted.Contains("28号"),"账号合并不传旧身份、凭据或未共享的备注");
+  c=Store.Read();sync=new CloudSync(c,()=>false,()=>{},(m,k)=>{});
+  int calls=0;
+  sync.Send=(binding,body)=>{calls++;throw new IOException();};
+  await sync.Poll("normal");
+  Check(calls==0&&!sync.Ready&&c.Cloud.ConflictRevision==3&&c.AutomationEnabled,"丢回执重启仍暂停，不用旧本机计划重放");
+  sync.FetchSnapshot=binding=>Task.FromResult(Ok(new{revision,plan=cloud,scope}));
+  Check(await sync.Preview("remote")!=null,"重启可继续核对");
+  string write=null,ack=null;
+  sync.Send=(binding,body)=>{
+   if(write==null)write=body;else ack=body;
+   var sent=Decode(body);
+   return Task.FromResult(Ok(new{revision=4,plan=sent["plan"],scope=new Dictionary<string,string[]>{{c.Accounts[0].Id,new[]{"2026-12-28"}}},deliveryStamp=new string('a',32)+".4"}));
+  };
+  await sync.Poll("remote");
+  Check(write!=null&&(bool)Decode(write)["dirty"]&&(int)Decode(write)["revision"]==3&&write.Contains("\"scope\"")&&
+   ack!=null&&!(bool)Decode(ack)["dirty"]&&(int)Decode(ack)["revision"]==4&&sync.Ready,"按预览版本提交合并，收到后再次确认");
+  var disk=Store.Read();
+  Check(disk.Cloud.Revision==4&&disk.Cloud.ConflictRevision==0&&!disk.AutomationEnabled&&disk.Accounts.Count==28&&
+   disk.Accounts[0].Time=="22:01"&&disk.Accounts[1].Time=="21:13"&&disk.Cloud.Scope.Count==1&&
+   disk.Cloud.Scope[disk.Accounts[0].Id].Single()=="2026-12-28","共有账号按 ID 应用云端开关、时间与指定日期");
+  Check(disk.Accounts[26].Id==replacement.Id&&disk.Accounts[26].ApiSecret=="new-secret"&&!disk.Accounts[26].Enabled&&
+   disk.Accounts[26].Time=="22:27"&&disk.Accounts[26].Plans.Count==0&&disk.Accounts[27].Id==added.Id&&
+   disk.Accounts[27].Enabled&&disk.Accounts[27].Plans[today]=="skip","新 27 不继承旧计划，28 完整保留");
+  // If the server accepted a roster update before a disconnect, a pending
+  // rename must not advance the version during the next cloud confirmation.
+  var lost=disk.Cloud.Copy();lost.ConflictRevision=5;lost.ShareLabels=true;lost.LabelDigest="pending";
+  Store.SaveCloud(disk,lost,null);
+  var restored=new CloudSync(disk,()=>false,()=>{},(m,k)=>{});
+  var applied=Decode(write)["plan"];
+  restored.FetchSnapshot=binding=>Task.FromResult(Ok(new{revision=5,plan=applied,scope=disk.Cloud.Scope}));
+  Check(await restored.Preview("remote")!=null,"已写入云端的合并可以重新确认");
+  int version=5;
+  restored.Send=(binding,body)=>{
+   var sent=Decode(body);
+   if(sent.ContainsKey("labelsDirty")&&(bool)sent["labelsDirty"])version++;
+   return Task.FromResult(Ok(new{revision=version,plan=applied,scope=disk.Cloud.Scope,deliveryStamp=new string('b',32)+"."+version}));
+  };
+  await restored.Poll("remote");
+  Check(restored.Ready&&version==6&&disk.Cloud.ConflictRevision==0&&disk.Cloud.LabelDigest!="pending","丢回执后先确认计划再同步备注，避免版本反复冲突");
+  var foreign=disk.Cloud.Copy();foreign.ConflictRevision=7;Store.SaveCloud(disk,foreign,null);
+  var other=new{id=Guid.NewGuid().ToString("N"),time="21:10",enabled=false,plans=new{}};
+  restored.FetchSnapshot=binding=>Task.FromResult(Ok(new{revision=7,plan=new{enabled=false,accounts=new[]{other}},scope=new{}}));
+  Check(await restored.Preview("remote")==null,"没有共同账号时不能用云端合并清空其他设备");
+  var legacy=disk.Cloud.Copy();legacy.Scope=null;legacy.ScopeEnabled=null;Store.SaveCloud(disk,legacy,null);
+  Check(await restored.Preview("local")==null,"旧后台日期范围未知，不把云端缺失的账号直接发布为每天");
+ }
  internal static void Run(string root){RunAsync(root).GetAwaiter().GetResult();}
  static async Task RunAsync(string root){
   var sampleJson="{\"a\":[{\"enabled\":true,\"time\":\"22:10\"},null],\"b\":1}";
@@ -114,6 +207,7 @@ internal static class PlatformTests {
   Store.SetTestRoot(root);
   var clock=Store.Clock;Store.Clock=()=>new DateTime(2026,12,26,21,30,0);
   try{
+   await AccountMerge(root+"-merge");Store.SetTestRoot(root);
    var c=new Config();
    var a=new Account{ApiAccount="private-0123",Label="private-label",ApiSecret="local-secret",Time="21:15",Enabled=true};
    var b=new Account{ApiAccount="private-5678",Time="21:20",Enabled=true};

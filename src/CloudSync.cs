@@ -263,19 +263,26 @@ internal sealed partial class CloudSync {
   if(config.Cloud.Enrolling){status("请在设备与密钥中恢复未完成的操作。",false);return;}
   if(config.Cloud.Rebind){Wait("请核实云端并重新绑定设备，无法继续同步。");return;}
   conflict=config.Cloud.ConflictRevision;
-  if(choice=="normal"&&conflict>0){Wait("云端和本机计划存在冲突，请先选择保留哪一方。");return;}
+  if(choice=="normal"&&conflict>0){Wait("计划冲突。要保留本机账号并合并云端安排，请点「使用云端计划」核对。");return;}
   if(choice!="normal"&&conflict==0)return;
   if(blocked()){confirmed=false;next=Store.Now().AddSeconds(3);verified=Store.Now();status("请先保存本地编辑或等待当前操作完成，自动签到暂缓。",conflict>0);return;}
   running=true;confirmed=false;
   var binding=config.Cloud;
   try{
    long proposed=choice=="normal"?Math.Max(binding.PendingRevision,binding.Revision):conflict;
+   var merge=choice=="remote"?previewMerge:null;
+   previewMerge=null;
    for(int attempt=0;attempt<(binding.ShareLabels.HasValue?3:2);attempt++){
     var sent=Store.Now();
     string before=Digest(config),today=Day(sent);
-    bool dirty=choice=="local"||(choice=="normal"&&(binding.PendingRevision>0||(binding.Revision>0&&binding.Digest!=before)));
+    if(merge!=null&&(binding!=merge.Binding||today!=merge.Day||before!=merge.Digest)){
+     Wait("计划或日期已变化，请重新核对。");return;
+    }
+    bool dirty=merge!=null||choice=="local"||(choice=="normal"&&(binding.PendingRevision>0||(binding.Revision>0&&binding.Digest!=before)));
     // A lost reply must not turn a subsequent local undo into a clean pull.
-    if(dirty&&(binding.PendingRevision!=proposed||binding.ConflictRevision!=0)){
+    // For a merge the local plan isn't the outgoing plan. On interruption
+    // leave ConflictRevision intact so restart requires a fresh preview.
+    if(dirty&&merge==null&&(binding.PendingRevision!=proposed||binding.ConflictRevision!=0)){
      var pending=binding.Copy();pending.PendingRevision=proposed;pending.ConflictRevision=0;
      pending.PendingRange=choice=="local"?binding.Scope!=null:binding.PendingRange;
      Store.SaveCloud(config,pending,null);binding=pending;conflict=0;
@@ -284,11 +291,14 @@ internal sealed partial class CloudSync {
     }
     string notice="",body,labelDigest=null;
     bool writingLabels=false;
-    Dictionary<string,string[]> desired=null;
-    var outgoing=Plan(dirty&&binding.PendingRange?LocalChoice(config,today,out desired):config,today);
+    Dictionary<string,string[]> desired=merge==null?null:merge.Plan.Cloud.Scope;
+    var outgoing=Plan(merge!=null?merge.Plan:dirty&&binding.PendingRange?LocalChoice(config,today,out desired):config,today);
     var request=new Dictionary<string,object>{{"revision",proposed},{"dirty",dirty},{"plan",outgoing}};
     if(desired!=null)request["scope"]=desired;
-    if(binding.ShareLabels.HasValue){
+    // A label write can advance the exact revision the user is accepting,
+    // especially after a lost merge reply. Send it on the following poll.
+    bool deferLabels=choice=="remote"&&merge==null&&binding.ShareLabels.HasValue;
+    if(binding.ShareLabels.HasValue&&!deferLabels){
      var labels=Labels(config,binding.ShareLabels.Value,out notice);
      using(var sha=SHA256.Create())labelDigest=Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(Store.Json.Serialize(labels))));
      writingLabels=binding.LabelDigest!=labelDigest;
@@ -317,7 +327,7 @@ internal sealed partial class CloudSync {
      if((string)error["error"]!="conflict")throw new InvalidDataException();
      long latest=Version(error["revision"]);
      if(latest<binding.Revision||latest<proposed){RequireRebind(binding);return;}
-     Conflict(binding,latest,"云端和本机计划存在冲突，需选择保留哪一方。");return;
+     Conflict(binding,latest,"计划冲突。要保留本机账号并合并云端安排，请点「使用云端计划」核对。");return;
     }
     if(response.Code!=200){Wait("同步请求失败（HTTP "+response.Code+"），请检查服务与设备密钥。");return;}
     var rawData=Store.Json.DeserializeObject(response.Body) as Dictionary<string,object>;
@@ -325,12 +335,12 @@ internal sealed partial class CloudSync {
     var data=extended?Fields(rawData,"revision","plan","scope","deliveryStamp"):Fields(rawData,"revision","plan");
     long rev=Version(data["revision"]);
     if(rev<binding.Revision||rev<proposed){RequireRebind(binding);return;}
-    if(choice=="remote"&&proposed!=rev){Conflict(binding,rev,"云端在确认期间已更新，请重新核对。");return;}
+    if(choice=="remote"&&rev!=(merge==null?proposed:proposed+1)){Conflict(binding,rev,"云端在确认期间已更新，请重新核对。");return;}
     Config plan;
     try{plan=ParsePlan(config,data["plan"],today);}
     catch(InvalidDataException){
      if(rev==binding.Revision&&!dirty){RequireRebind(binding);return;}
-     Conflict(binding,rev,"账号列表、默认时间或计划不匹配，请核对后使用本机计划。");return;
+     Conflict(binding,rev,"账号列表或计划不匹配。请点「使用云端计划」核对账号和安排。");return;
     }
     var scope=extended?ReadScope(data["scope"],plan,today):null;
     string stamp=extended?data["deliveryStamp"] as string:null;
@@ -352,7 +362,7 @@ internal sealed partial class CloudSync {
     if(dirty&&differs){
      Conflict(binding,rev,"本机修改未获确认，请核对两端计划。");return;
     }
-    bool acknowledged=!pendingProjection&&!writingLabels&&proposed==rev&&before==digest;
+    bool acknowledged=!deferLabels&&!pendingProjection&&!writingLabels&&proposed==rev&&before==digest;
     if(choice!="remote"&&config.Accounts.Where((a,i)=>a.HeldDates!=null&&plan.Accounts[i].Enabled&&
        (scope==null||!scope.ContainsKey(a.Id))).Any()){
      Conflict(binding,rev,"有待确认的日期计划将改为每日启用，请先核对。");return;
@@ -365,7 +375,7 @@ internal sealed partial class CloudSync {
      Store.SaveCloud(config,updated,plan);binding=updated;
      if(before!=digest||scopeChanged)changed();
     }
-    conflict=0;proposed=rev;choice="normal";
+    conflict=0;proposed=rev;choice="normal";merge=null;
     if(acknowledged){
      verified=sent;confirmed=true;confirmedDigest=digest;failures=0;DeliveryStamp=stamp;lastError="";
      next=expiry;
