@@ -468,7 +468,8 @@ const sampleAccount = {label:"示例昵称",account:"sample-9012",password:"凭�
 const mail = device+"/delivery";
 
 test("Web Crypto 生成的 JWE 可由另一套实现校验并解密，不向 Worker 提交明文",async()=>{
-  const {id,kid,envelope} = await sealAccount(pub,"pc",sampleAccount);
+  const selected={...sampleAccount,campus:"tongpan"};
+  const {id,kid,envelope} = await sealAccount(pub,"pc",selected);
   assert.equal(kid,pub.kid);
   assert.match(id,/^[0-9a-f]{32}$/);
   const parts=envelope.split(".");
@@ -482,8 +483,31 @@ test("Web Crypto 生成的 JWE 可由另一套实现校验并解密，不向 Wor
   const aes=createDecipheriv("aes-256-cbc",secret.subarray(32),iv);
   const data=JSON.parse(Buffer.concat([aes.update(cipher),aes.final()]));
   assert.ok(Math.abs(Date.now()-data.issued)<60000);
-  assert.deepEqual(data,{...sampleAccount,device:"pc",id,issued:data.issued});
+  assert.deepEqual(data,{...selected,device:"pc",id,issued:data.issued});
   await assert.rejects(()=>sealAccount({...pub,kid:"a".repeat(64)},"pc",sampleAccount));
+});
+
+test("校区密文仅新版可取，旧版轮询和回执不能消耗，队列不保存校区明文",async t=>{
+  const {db,call,row}=setup(t);
+  await call(device+"/sync",initial,client);
+  await call(mail,{stamp:(await call(mail,{},client)).stamp,n,suffixes:{},ack:null},client);
+  const sealed=await sealAccount(pub,"pc",{...sampleAccount,campus:"tongpan"});
+  const request={...sealed,stamp:(await row()).stamp};
+  await call(pc+"/accounts",{...request,format:3},key,400);
+  await call(pc+"/accounts",{...request,format:2,campus:"tongpan"},key,400);
+  await call(pc+"/accounts",{...request,format:2});
+  const old=await call(mail,{},client);
+  assert.equal(old.item,null);
+  const ack={stamp:old.stamp,n,suffixes:{},ack:{id:sealed.id,result:"added"}};
+  await call(mail,ack,client,409);
+  const headers={"X-Fzu-Delivery":"2"};
+  const fresh=await call(mail,{},client,200,headers);
+  assert.equal(fresh.item.envelope,sealed.envelope);
+  assert.equal(fresh.item.format,2);
+  assert.doesNotMatch(db.prepare("SELECT queue FROM device_delivery").get().queue,/tongpan|qishan|sample-9012/);
+  await call(mail,ack,client,200,headers);
+  assert.equal((await call(pc)).receipts[0].result,"added");
+  assert.equal((await call(mail,{},client,200,headers)).item,null);
 });
 
 test("管理员加密投递，仅匹配的设备可收取，核对回执后清除密文且不改计划",async t=>{

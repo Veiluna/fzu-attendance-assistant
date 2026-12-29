@@ -239,7 +239,7 @@ export async function admin(request, url, env, tools) {
   const [,id,action] = match;
   if (action==="history") fail(405,"method_not_allowed");
   const args = {batch:["today","edits"],note:["note"], disable:[], enable:[], delete:["confirm"], reset:["confirm","deviceHash","agentHash"],
-    accounts:["id","kid","envelope"], "cancel-account":["id"],
+    accounts:["id","kid","envelope",...(body?.format===2?["format"]:[])], "cancel-account":["id"],
     plan:["today","accountId","mode","time","plans","scheduledDates"]};
   fields(body,"stamp",...args[action]);
   check(typeof body.stamp === "string" && /^[0-9a-f]{32}\.[0-9]{1,16}$/.test(body.stamp));

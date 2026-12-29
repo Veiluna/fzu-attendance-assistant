@@ -535,6 +535,8 @@ test("新增只提交密文并拦截重复写入，待接收项可撤销，账�
   events.confirm = () => true;
   draft(el," 小王 ");
   assert.equal(el("newTime").value,"21:05");
+  assert.equal(el("newCampus").value,"qishan");
+  el("newCampus").value="tongpan";
   assert.match(el("fingerprint").textContent,/d{16}/);
   el("verified").checked = false;
   await el("saveAccount").onclick();
@@ -550,8 +552,9 @@ test("新增只提交密文并拦截重复写入，待接收项可撤销，账�
   const posts = () => calls.filter(c=>c.options.method==="POST");
   assert.equal(posts().length,1);
   assert.equal(posts()[0].path,"/admin/api/devices/"+id+"/accounts");
-  assert.deepEqual(JSON.parse(posts()[0].options.body),{stamp:"v1",id:queued.id,kid:deliveryKey.kid,envelope:"encrypted"});
-  assert.deepEqual(sealed,[{recipient:deliveryKey,target:id,payload:{label:"小王",account:"user990",password:" demo-password ",time:"21:05"}}]);
+  assert.deepEqual(JSON.parse(posts()[0].options.body),{stamp:"v1",id:queued.id,kid:deliveryKey.kid,envelope:"encrypted",format:2});
+  assert.deepEqual(sealed,[{recipient:deliveryKey,target:id,payload:{label:"小王",account:"user990",password:" demo-password ",time:"21:05",campus:"tongpan"}}]);
+  assert.equal(el("newCampus").value,"qishan");
   assert.equal(el("newLabel").value+el("newPassword").value+el("newAccount").value,"");
   assert.equal(el("detail").open,true);
   el("accountSearch").value="小王";
@@ -578,7 +581,7 @@ test("昵称、登录凭据和北京时间需先校验，拒绝把账号或密�
   draft(el);
   for (const [field,value] of [["newLabel"," "],["newLabel","a".repeat(81)],["newLabel","a\n"],["newLabel","12\u202e3"],
     ["newLabel","12345678"],["newLabel",key],["newLabel","测试user990"],["newLabel","a demo-password b"],
-    ["newAccount"," "],["newAccount","a".repeat(121)],["newPassword",""],["newPassword","a".repeat(257)],["newPassword","abc\r"],["newTime","20:59"],["newTime","23:60"]]) {
+    ["newAccount"," "],["newAccount","a".repeat(121)],["newPassword",""],["newPassword","a".repeat(257)],["newPassword","abc\r"],["newTime","20:59"],["newTime","23:60"],["newCampus","other"]]) {
     const before = el(field).value;
     el(field).value = value;
     await el("saveAccount").onclick();
@@ -589,6 +592,21 @@ test("昵称、登录凭据和北京时间需先校验，拒绝把账号或密�
   el("newTime").value = "23:59";
   await el("saveAccount").onclick();
   assert.equal(sealed[0].payload.time,"23:59");
+  assert.equal(sealed[0].payload.campus,"qishan");
+});
+
+test("只切换校区也保护草稿，取消后重置为旗山", async()=>{
+  const {el,events}=await withDetail();
+  el("addAccount").onclick();
+  el("newCampus").value="tongpan";
+  events.confirm=()=>false;
+  el("cancelAccount").onclick();
+  assert.equal(el("accountForm").hidden,false);
+  await el("refreshPlan").onclick();
+  assert.equal(el("newCampus").value,"tongpan");
+  events.confirm=()=>true;
+  el("cancelAccount").onclick();
+  assert.equal(el("newCampus").value,"qishan");
 });
 
 test("非法后四位和待接收项不展示，未初始化、禁用或队列已满时不可新增",async()=>{

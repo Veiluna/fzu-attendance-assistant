@@ -12,7 +12,7 @@ static class DashboardTests {
  static int checks;
  static void Require(bool value,string message){checks++;if(!value)throw new Exception(message);}
  static void Click(Dashboard view,string name){view.Find<Button>(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
- public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();CloudSettings();ScopeNavigation();AccountOverflow();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
+ public static void Run(){checks=0;string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"fzu-ui-"+Guid.NewGuid().ToString("N").Substring(0,8));System.IO.Directory.CreateDirectory(root);Store.SetTestRoot(root);Store.Clock=delegate{return new DateTime(2026,12,7,22,0,0);};try{UpdateSourceSettings();UpdateSourceRaces();UpdateInstallHash();UpdateButtonQueue();RunCore();CompactWindowAndCalendar();RedesignedControls();PasswordAndCalendarReview();CloudSettings();ScopeNavigation();AccountOverflow();CampusSelection();Console.WriteLine("DashboardTests: "+checks+" checks passed");}finally{Store.SetTestRoot(null);Store.Clock=null;System.IO.Directory.Delete(root,true);}}
  static void PickerKey(TextBox search,Key key){
   search.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(search),Environment.TickCount,key){RoutedEvent=Keyboard.PreviewKeyDownEvent});
  }
@@ -312,6 +312,82 @@ static class DashboardTests {
   Require(installs==2&&interrupted==1&&!updating,"从失败或取消中恢复后可正常交接");
   view.Close();
  }
+ static void CampusSelection(){
+  const string qishan="119.195,26.0602",tongpan="119.262,26.106";
+  const string custom="119.19501,26.06020";
+  var primary=new Account{Label="甲",ApiAccount="offline-campus-a",Enabled=true,Time="21:33"};
+  var second=new Account{Label="乙",ApiAccount="offline-campus-b",FixedPosition="119.26200, 26.1060"};
+  var legacy=new Account{Label="丙",ApiAccount="offline-campus-custom",FixedPosition=custom};
+  var broken=new Account{Label="丁",ApiAccount="offline-campus-invalid",FixedPosition="NaN,26.106"};
+  var config=new Config{Accounts=new List<Account>{primary,second,legacy,broken},SelectedId=primary.Id};
+  var view=new Dashboard(config);
+  view.Ask=delegate{return MessageBoxResult.Yes;};
+  int changed=0,requested=0,writes=0;
+  view.AccountSaved=delegate{changed++;};
+  view.CheckRequested=view.ProbeRequested=delegate{requested++;};
+  view.Persist=delegate{writes++;};
+  var culture=System.Threading.Thread.CurrentThread.CurrentCulture;
+  try{
+   System.Threading.Thread.CurrentThread.CurrentCulture=System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+   var q=view.Find<RadioButton>("QishanCampus");
+   var t=view.Find<RadioButton>("TongpanCampus");
+   var hint=view.Find<TextBlock>("CampusHint");
+   Require(q!=null&&t!=null&&hint!=null&&"旗山校区".Equals(q.Content)&&"铜盘校区".Equals(t.Content),"账号设置应显示两个校区选项");
+   Require(view.Root.FindName("Longitude")==null&&view.Root.FindName("Latitude")==null&&view.Root.FindName("DefaultPosition")==null,"不再提供经纬度输入及恢复默认位置按钮");
+   Require(q.IsChecked==true&&t.IsChecked==false&&!view.HasEdits&&hint.Visibility==Visibility.Collapsed&&primary.FixedPosition==qishan,"旗山是原默认值，载入不产生草稿");
+   t.IsChecked=true;
+   Require(q.IsChecked==false&&t.IsChecked==true&&view.HasEdits&&writes==0&&primary.FixedPosition==qishan,"切换校区互斥且未保存不生效");
+   Click(view,"Probe");Click(view,"CheckNow");
+   Require(requested==0,"未保存位置时不应启动检查或签到");
+   Click(view,"DiscardEdits");
+   Require(q.IsChecked==true&&t.IsChecked==false&&!view.HasEdits&&writes==0,"放弃修改还原当前校区");
+   t.IsChecked=true;
+   view.Persist=delegate{throw new System.IO.IOException("offline");};
+   Require(!view.SaveAccount()&&primary.FixedPosition==qishan&&t.IsChecked==true&&view.HasEdits,"持久化失败保留草稿和已保存位置");
+   view.Find<ListBox>("AccountsList").SelectedIndex=1;
+   Require(config.SelectedId==primary.Id&&view.Find<ListBox>("AccountsList").SelectedIndex==0&&primary.FixedPosition==qishan&&t.IsChecked==true&&view.HasEdits,"切号时若校区保存失败，必须停在原账号并保留草稿");
+   view.Persist=delegate{writes++;};
+   Require(view.SaveAccount()&&primary.FixedPosition==tongpan&&primary.Time=="21:33"&&primary.Enabled&&changed==0&&writes==1,"只改校区不重置冷却、时间或开关");
+   var list=view.Find<ListBox>("AccountsList");
+   list.SelectedIndex=1;
+   Require(t.IsChecked==true&&q.IsChecked==false&&!view.HasEdits&&hint.Visibility==Visibility.Collapsed,"带尾零和空白的旧位置能识别为铜盘");
+   view.Find<TextBox>("AccountLabel").Text="乙改名";
+   Require(view.SaveAccount()&&second.FixedPosition=="119.26200, 26.1060","仅编辑备注时逐字保留带空白及尾零的原坐标");
+   q.IsChecked=true;
+   Require(view.SaveAccount()&&second.FixedPosition==qishan&&primary.FixedPosition==tongpan&&changed==0,"不同账号的校区隔离");
+   list.SelectedIndex=2;
+   Require(q.IsChecked==false&&t.IsChecked==false&&hint.Visibility==Visibility.Visible&&hint.Text.Contains("自定义")&&!hint.Text.Contains("119."),"不能将附近的旧位置推断为某校区或展示坐标");
+   view.ShowActivated=false;view.ShowInTaskbar=false;view.Show();view.UpdateLayout();
+   Click(view,"SettingsNav");view.UpdateLayout();
+   view.Find<ScrollViewer>("SettingsScroll").ScrollToBottom();view.UpdateLayout();
+   Require(q.PredictFocus(FocusNavigationDirection.Right)==t&&t.PredictFocus(FocusNavigationDirection.Left)==q,"左右键焦点可以在两个校区间移动");
+   Require(!view.HasEdits&&q.IsChecked==false&&t.IsChecked==false,"仅查看旧位置不选择校区");
+   view.Find<TextBox>("AccountLabel").Text="丙改名";
+   Require(view.SaveAccount()&&legacy.FixedPosition==custom&&legacy.Label=="丙改名","改名不覆盖旧自定义坐标");
+   t.IsChecked=true;Click(view,"DiscardEdits");
+   Require(q.IsChecked==false&&t.IsChecked==false&&legacy.FixedPosition==custom&&!view.HasEdits,"可放弃从旧位置切换到校区的草稿");
+   t.IsChecked=true;
+   Require(view.SaveAccount()&&legacy.FixedPosition==tongpan&&hint.Visibility==Visibility.Collapsed,"明确保存后才替换旧位置");
+   list.SelectedIndex=3;
+   Require(q.IsChecked==false&&t.IsChecked==false&&hint.Visibility==Visibility.Visible&&hint.Text.Contains("无效"),"无效位置不自动归入校区");
+   int before=writes;
+   Require(!view.SaveAccount()&&writes==before&&view.Find<TextBlock>("Feedback").Text.Contains("校区"),"无效旧位置须明确选择校区才能保存");
+   q.IsChecked=true;
+   Require(view.SaveAccount()&&broken.FixedPosition==qishan&&changed==0,"明确选择可修复无效旧位置");
+   Click(view,"AddAccount");
+   Require(q.IsChecked==true&&t.IsChecked==false&&!view.HasEdits,"新增账号默认旗山");
+   view.Find<TextBox>("AccountLabel").Text="新账号";
+   view.Find<TextBox>("LoginAccount").Text="offline-campus-new";
+   view.Find<CheckBox>("SmsOnly").IsChecked=true;
+   t.IsChecked=true;view.Persist=Store.Save;
+   Require(view.SaveAccount()&&changed==1,"新增账号可选择铜盘并保存");
+   var restored=Store.Read();
+   Require(restored.Accounts.Count==5&&restored.Accounts.Last().FixedPosition==tongpan&&!restored.Accounts.Last().Enabled&&restored.Accounts[1].FixedPosition==qishan,"保存重载后按经纬顺序保留两个校区及账号开关");
+  }finally{
+   System.Threading.Thread.CurrentThread.CurrentCulture=culture;
+   view.Ask=delegate{return MessageBoxResult.No;};view.Close();
+  }
+ }
  static void RunCore(){
   var a=new Account{Id=Guid.NewGuid().ToString("N"),Label="甲",ApiAccount="10001",ApiSecret="cipher-a",Enabled=false,Time="21:05",FixedPosition=Account.DefaultPosition};
   var b=new Account{Id=Guid.NewGuid().ToString("N"),Label="乙",ApiAccount="10002",ApiSecret="cipher-b",Enabled=true,Time="22:05",FixedPosition=Account.DefaultPosition};
@@ -324,8 +400,9 @@ static class DashboardTests {
   view.Find<TextBox>("AccountLabel").Text="乙改";Click(view,"SaveAccount");
   Require(b.Label=="乙改"&&b.ApiSecret=="cipher-b"&&a.Time=="21:05","密码空白应保留，账号设置应隔离");
   Require(scheduleChanges.Count==0,"切换显示账号和改名都不会重置签到重试计时");
-  view.Find<TextBox>("Longitude").Text="118";Click(view,"SaveAccount");
-  Require(scheduleChanges.Count==0&&b.FixedPosition.StartsWith("118,"),"单独保存位置沿用上游冷却");
+  Require(view.Find<RadioButton>("TongpanCampus")!=null,"账号设置应能选择铜盘校区");
+  view.Find<RadioButton>("TongpanCampus").IsChecked=true;Click(view,"SaveAccount");
+  Require(scheduleChanges.Count==0&&b.FixedPosition=="119.262,26.106","单独保存位置沿用上游冷却");
   view.Find<TextBox>("MinutePicker").Text="42";Click(view,"SaveAccount");
   Require(scheduleChanges.SequenceEqual(new[]{b.Id}),"保存签到时间仅通知该账号");
   view.Find<TextBox>("AccountLabel").Text="乙再改";view.Ask=delegate{return MessageBoxResult.Yes;};view.Find<ListBox>("AccountsList").SelectedIndex=0;

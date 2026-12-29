@@ -14,7 +14,7 @@ export const html = `<!doctype html>
 <link rel="stylesheet" href="/admin/style.css"><script defer src="/admin/app.js"></script>
 </head><body>
 <header><div class="wrap row">
-  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理 · 2.0.0</span>
+  <b class="brand row"><span class="mark">${cloud}</span>福大晚点名助手</b><span class="sub">云端管理 · 2.0.3</span>
   <button id="logout" hidden>${icon("M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5")}退出登录</button>
 </div></header>
 <main class="wrap">
@@ -112,13 +112,15 @@ export const html = `<!doctype html>
             <input id="newLabel" maxlength="80" autocomplete="off" spellcheck="false"></div>
           <div><label for="newTime">签到时间（北京时间）</label>
             <input id="newTime" type="time" min="21:00" max="23:59" autocomplete="off"></div>
+          <div class="campus"><label for="newCampus">签到校区</label>
+            <select id="newCampus" autocomplete="off"><option value="qishan">旗山校区</option><option value="tongpan">铜盘校区</option></select></div>
           <div><label for="newAccount">登录账号</label>
             <input id="newAccount" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
           <div><label for="newPassword">密码</label>
             <div class="row"><input id="newPassword" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
               <button id="showPassword" aria-label="显示密码">显示</button></div></div>
         </div>
-        <p>浏览器加密后发送，电脑须在 24 小时内接收。新账号默认关闭自动签到。</p>
+        <p>校区和账号一起加密发送。请在 24 小时内用 2.0.3 或更高版本接收。新账号默认关闭自动签到。</p>
         <div class="row actions"><button id="cancelAccount">取消</button><button id="saveAccount" class="primary">加密发送</button></div>
       </section>
       <div id="accountTools" hidden>
@@ -758,10 +760,11 @@ export const js = String.raw`
     $("accountForm").hidden = true;
     $("newLabel").value = "";
     $("newTime").value = "21:05";
+    $("newCampus").value = "qishan";
     $("verified").checked = false;
   }
   const draftChanged = () => !$("accountForm").hidden &&
-    ($("newLabel").value || $("newTime").value !== "21:05" || $("newAccount").value || $("newPassword").value);
+    ($("newLabel").value || $("newTime").value !== "21:05" || $("newCampus").value !== "qishan" || $("newAccount").value || $("newPassword").value);
   const noteChanged = () => selected && $("note").value !== selected.note;
   const unsaved = () => noteChanged() || draftChanged();
 
@@ -769,10 +772,10 @@ export const js = String.raw`
     if (!selected) return;
     const locked = !!pending || stale;
     const unavailable = selected.disabled ? "恢复设备同步后可新增账号。" :
-      !initialized || !recipient ? "请将电脑端升级至 1.6.0，在「云端同步」勾选「接收加密账号」并同步。" :
+      !initialized || !recipient ? "请将电脑端升级至 2.0.3 或更高版本，在「云端同步」勾选「接收加密账号」并同步。" :
       queue.length >= 20 ? "已有 20 个账号待接收，请先接收或撤销。" : "";
     text("unavailable",unavailable);
-    for (const id of ["newLabel","newTime","verified","newAccount","newPassword","showPassword","note",
+    for (const id of ["newLabel","newTime","newCampus","verified","newAccount","newPassword","showPassword","note",
       "refreshPlan","cancelAccount","closeDetail"]) $(id).disabled = !!pending;
     for (const id of ["toggle","delete","reset"]) $(id).disabled = locked;
     $("openBatch").hidden = role==="viewer" || !accounts.length || !overview?.today;
@@ -879,7 +882,7 @@ export const js = String.raw`
         clearCredentials();
         try {
           const {id:deliveryId,kid,envelope} = await encrypt(key,id,data);
-          body = {id:deliveryId,kid,envelope};
+          body = {id:deliveryId,kid,envelope,format:2};
         }
         catch { throw "encryption"; }
         if (controller !== pending || controller.signal.aborted || expired() || selected?.id !== id) throw "encryption";
@@ -934,8 +937,10 @@ export const js = String.raw`
     if (label.toLowerCase().includes(account.toLowerCase()) || label.includes(password))
       return invalid("newLabel","昵称不能包含登录账号或密码。");
     if (!validTime(time)) return invalid("newTime","请选择 21:00–23:59 的北京时间。");
+    const campus = $("newCampus").value;
+    if (campus !== "qishan" && campus !== "tongpan") return invalid("newCampus","请选择签到校区。");
     if (!$("verified").checked) return invalid("verified","请先核对电脑上的公钥指纹。");
-    return writeDetail("accounts",{label,account,password,time},"已加密发送，等待电脑接收。");
+    return writeDetail("accounts",{label,account,password,time,campus},"已加密发送，等待电脑接收。");
   };
   function invalidatePlan() {
     stale = true;
@@ -1591,6 +1596,8 @@ dialog .heading button{padding:6px;min-height:32px;border:none}
 #fingerprint{font-weight:600;user-select:all;letter-spacing:.03em}
 .fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px}
 .fields label,.verifyKey{margin:12px 0 4px}
+.fields .campus{grid-column:1/-1}
+#newCampus{width:100%;min-height:42px;padding:8px 12px;font:inherit;color:inherit;background:white;border:1px solid #cddaea;border-radius:9px}
 .verifyKey{cursor:pointer}.verifyKey input{flex:none;margin:0}
 #showPassword{min-width:54px;padding-inline:9px}
 .actions{justify-content:flex-end;margin-top:12px}

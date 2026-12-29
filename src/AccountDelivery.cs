@@ -135,12 +135,18 @@ internal sealed class AccountDelivery {
   return value;
  }
  sealed class Received { internal Account Account;internal long Issued; }
- Received Parse(CloudBinding c,string id,string envelope){
+ Received Parse(CloudBinding c,string id,string envelope,bool withCampus){
   var bytes=OpenEnvelope(c,envelope);
   Dictionary<string,object> data;
   try{data=Store.Json.Deserialize<Dictionary<string,object>>(Utf8.GetString(bytes));}
   finally{Array.Clear(bytes,0,bytes.Length);}
-  Check(data.Count==7&&(string)data["device"]==c.Device&&(string)data["id"]==id&&data["issued"] is long);
+  Check(data.Count==(withCampus?8:7)&&(string)data["device"]==c.Device&&(string)data["id"]==id&&data["issued"] is long);
+  string position=Account.DefaultPosition;
+  if(withCampus){
+   string campus=Text(data,"campus",7);
+   Check(campus=="qishan"||campus=="tongpan");
+   if(campus=="tongpan")position=Account.TongpanPosition;
+  }
   long issued=(long)data["issued"];
   var label=Text(data,"label",80).Trim();var login=Text(data,"account",120).Trim();
   var password=Text(data,"password",256);var time=Text(data,"time",5);
@@ -149,7 +155,7 @@ internal sealed class AccountDelivery {
    label.IndexOf(login,StringComparison.OrdinalIgnoreCase)<0&&!label.Contains(password));
   string secret;
   try{secret=Protect(password);}catch(Exception error){throw new IOException("无法保护本机凭据。",error);}
-  return new Received{Issued=issued,Account=new Account{ApiAccount=login,ApiSecret=secret,Time=time,Label=label,Enabled=false}};
+  return new Received{Issued=issued,Account=new Account{ApiAccount=login,ApiSecret=secret,Time=time,Label=label,Enabled=false,FixedPosition=position}};
  }
  bool Current(CloudBinding binding){return config.Cloud==binding&&!configuring&&!blocked()&&CanSync();}
  internal async Task Tick(bool force=false){
@@ -178,6 +184,10 @@ internal sealed class AccountDelivery {
    object ack=null;
    if(settings.Enabled&&keyMatches&&data["item"]!=null){
     var item=(Dictionary<string,object>)data["item"];
+    bool withCampus=item.ContainsKey("format");
+    if(withCampus&&!Object.Equals(item["format"],2)){
+     status("请升级客户端后再接收新版账号。");return;
+    }
     string id=Text(item,"id",32);
     Check(Regex.IsMatch(id,@"\A[a-f0-9]{32}\z"));
     DateTime expires;
@@ -187,7 +197,7 @@ internal sealed class AccountDelivery {
     DeliveryReceipt receipt;
     if(!settings.Receipts.TryGetValue(id,out receipt)){
      Received received=null;
-     try{received=await Task.Run(()=>Parse(binding,id,Text(item,"envelope",4096)));}
+     try{received=await Task.Run(()=>Parse(binding,id,Text(item,"envelope",4096),withCampus));}
      catch(InvalidDataException){}
      catch(FormatException){}
      catch(ArgumentException){}

@@ -81,6 +81,7 @@ internal sealed class CloudResponse {
    request.Method="POST";request.AllowAutoRedirect=false;request.ContentType="application/json";
    request.Timeout=8000;request.ReadWriteTimeout=8000;request.UserAgent="FzuAttendanceAssistant/2.0";
    request.Headers["Authorization"]="Bearer "+token;
+   if(action=="delivery")request.Headers["X-Fzu-Delivery"]="2";
    if(action=="sync"){request.Headers["X-Fzu-Plan-Time"]="1";request.Headers["X-Fzu-Features"]="2";}
    byte[] bytes=Encoding.UTF8.GetBytes(body);
    if(bytes.Length>131072)throw new InvalidDataException();

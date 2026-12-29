@@ -9,13 +9,13 @@ using System.Threading.Tasks;
 namespace FzuAttendance {
 internal static class DeliveryTests {
  static void Require(bool ok,string name){if(!ok)throw new Exception("加密投递："+name);}
- static Dictionary<string,object> Seal(CloudBinding c,string device,[System.Runtime.CompilerServices.CallerFilePath] string source=""){
+ static Dictionary<string,object> Seal(CloudBinding c,string device,string campus=null,string login="fixture-9012",[System.Runtime.CompilerServices.CallerFilePath] string source=""){
   var root=Path.GetDirectoryName(Path.GetDirectoryName(source));
   var info=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"tests/DeliveryFixture.mjs"){
    WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true
   };
   using(var process=Process.Start(info)){
-   process.StandardInput.WriteLine(Store.Json.Serialize(new{device=device,key=new{n=c.Delivery.N,e="AQAB",kid=AccountDelivery.KeyId(c.Delivery.N)}}));
+   process.StandardInput.WriteLine(Store.Json.Serialize(new{device=device,campus=campus,login=login,key=new{n=c.Delivery.N,e="AQAB",kid=AccountDelivery.KeyId(c.Delivery.N)}}));
    process.StandardInput.Close();
    var json=process.StandardOutput.ReadToEnd();
    process.WaitForExit();
@@ -50,15 +50,16 @@ internal static class DeliveryTests {
   await delivery.Tick(true);
   Require(sent.Contains(c.Cloud.Delivery.N)&&!sent.Contains("Private")&&!sent.Contains("Protected"),"只上传公钥");
   remoteKey=AccountDelivery.KeyId(c.Cloud.Delivery.N);
-  var envelope=Seal(c.Cloud,"pc");
+  var envelope=Seal(c.Cloud,"pc","tongpan");
   var id=(string)envelope["id"];
   var content=(string)envelope["envelope"];
   var expiresAt=DateTime.UtcNow.AddHours(24).ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
-  item=new{id=id,envelope=content,expiresAt=expiresAt};
+  item=new{id=id,envelope=content,expiresAt=expiresAt,format=2};
   lose=true;
   await delivery.Tick(true);
   Require(c.Accounts.Count==1&&changed==1&&sent.Contains("added"),"先落盘再确认");
   var a=c.Accounts.Single();
+  Require(a.FixedPosition=="119.262,26.106"&&!sent.Contains("tongpan")&&!sent.Contains("119.262"),"铜盘仅在密文中传送并写入本机");
   Require(a.ApiAccount=="fixture-9012"&&a.Time=="22:18"&&!a.Enabled&&a.Label=="云端示例"&&ApiBackend.Password(a)=="虚构口令🍂","电脑端正确解密，默认停用");
   Require(!File.ReadAllText(Store.FilePath("settings.json")).Contains("虚构口令")&&!sent.Contains("fixture-")&&!sent.Contains("云端示例"),"密码不明文落盘，登录名昵称不回传");
   c=Store.Read();
@@ -68,7 +69,7 @@ internal static class DeliveryTests {
   Require(c.Accounts.Count==1&&changed==1&&sent.Contains("added")&&sent.Contains("9012"),"丢回执后重启幂等并同步尾号");
   var duplicate=Seal(c.Cloud,"pc");item=new{id=duplicate["id"],envelope=duplicate["envelope"],expiresAt=expiresAt};
   await delivery.Tick(true);
-  Require(sent.Contains("duplicate")&&c.Accounts.Single().Id==a.Id,"相同登录不覆盖");
+  Require(sent.Contains("duplicate")&&c.Accounts.Single().Id==a.Id&&Store.Read().Accounts.Single().FixedPosition=="119.262,26.106","相同登录不覆盖铜盘");
   var wrong=Seal(c.Cloud,"other");item=new{id=wrong["id"],envelope=wrong["envelope"],expiresAt=expiresAt};
   await delivery.Tick(true);
   Require(sent.Contains("rejected"),"拒绝跨设备投递");
@@ -93,6 +94,21 @@ internal static class DeliveryTests {
   await delivery.Tick(true);
   Require(sent=="","提交前休眠到过期，丢弃旧响应");
   delivery.UtcNow=()=>DateTime.UtcNow;delivery.Protect=ApiBackend.Protect;
+  foreach(var campus in new[]{"unknown","",null,"qishan"}){
+   var extra=Seal(c.Cloud,"pc",campus,"test-"+(campus??"legacy"));
+   item=new{id=extra["id"],envelope=extra["envelope"],expiresAt=expiresAt,format=2};
+   int count=c.Accounts.Count;
+   sent="";
+   await delivery.Tick(true);
+   Require(sent.Contains((string)extra["id"]),"校区回执必须属于本次投递");
+   if(campus=="qishan")Require(sent.Contains("added")&&c.Accounts.Count==count+1&&c.Accounts.Last().FixedPosition==Account.DefaultPosition&&!c.Accounts.Last().Enabled,"新版旗山");
+   else Require(sent.Contains("rejected")&&c.Accounts.Count==count,"缺失或未知校区不得按旗山添加");
+  }
+  var legacy=Seal(c.Cloud,"pc",null,"legacy-user");
+  item=new{id=legacy["id"],envelope=legacy["envelope"],expiresAt=expiresAt};
+  sent="";
+  await delivery.Tick(true);
+  Require(sent.Contains((string)legacy["id"])&&sent.Contains("added")&&Store.Read().Accounts.Last().FixedPosition==Account.DefaultPosition&&c.Accounts.Last().ApiAccount=="legacy-user","旧版投递仍使用原默认位置");
   delivery.CanSync=()=>false;
   Require(await delivery.Configure(false,false),"允许关闭");
   before=requests;await delivery.Tick(true);

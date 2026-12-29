@@ -10,6 +10,7 @@ using System.Web.Script.Serialization;
 namespace FzuAttendance {
 public class Account {
  public const string DefaultPosition="119.195,26.0602";
+ internal const string TongpanPosition="119.262,26.106";
  public string Id=Guid.NewGuid().ToString("N");
  public string Label="", ApiAccount="", ApiSecret="", Time="21:05", FixedPosition=DefaultPosition;
  public bool Enabled;

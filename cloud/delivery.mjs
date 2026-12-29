@@ -13,8 +13,8 @@ export async function sealAccount(deliveryKey, device, data) {
   if (key.algorithm.modulusLength !== 3072) throw new Error("设备公钥无效");
   const id = hex(random(16)), secret = random(64), iv = random(16);
   const header = encode(utf8(JSON.stringify({alg:"RSA-OAEP-256",enc:"A256CBC-HS512",kid})));
-  const {label,account,password,time} = data;
-  const plain = utf8(JSON.stringify({label,account,password,time,device,id,issued:Date.now()}));
+  const {label,account,password,time,campus} = data;
+  const plain = utf8(JSON.stringify({label,account,password,time,campus,device,id,issued:Date.now()}));
   try {
     const wrapped = await subtle.encrypt({name:"RSA-OAEP"},key,secret);
     const aes = await subtle.importKey("raw",secret.subarray(32),"AES-CBC",false,["encrypt"]);
@@ -69,7 +69,7 @@ export async function queueAccount(db, mutate, action, id, revision, generation,
     check(typeof envelope==="string" && envelope.length<4096);
     const header = btoa(JSON.stringify({alg:"RSA-OAEP-256",enc:"A256CBC-HS512",kid:row.kid})).replace(/=+$/,"");
     check(envelope.startsWith(header+".") && /^[\w-]{512}\.[\w-]{22}\.[\w-]{22,3000}\.[\w-]{43}$/.test(envelope.slice(header.length+1)));
-    items.push({id:body.id,envelope,expiresAt:new Date(Date.now()+86400000).toISOString()});
+    items.push({id:body.id,envelope,format:body.format,expiresAt:new Date(Date.now()+86400000).toISOString()});
   } else {
     if (index<0 || items[index].result) fail(409,"refresh_required");
     items.splice(index,1);
@@ -88,8 +88,11 @@ export async function delivery(request,db,id,tools) {
   if (!row) fail(401,"unauthorized");
   const stamp=row.generation+"."+row.revision;
   const items=activeItems(row);
+  // A legacy desktop rejects extra plaintext fields and would acknowledge a
+  // valid delivery as rejected. Keep the head queued until a compatible poll.
+  const head=items.find(i=>!i.result);
+  const item=head && (head.format===undefined || (head.format===2 && request.headers.get("X-Fzu-Delivery")==="2")) ? head : null;
   if (body && typeof body==="object" && !Array.isArray(body) && !Object.keys(body).length) {
-    const item=items.find(i=>!i.result) ?? null;
     return reply({stamp,kid:row.kid,suffixes:JSON.parse(row.suffixes),item,cleanup:JSON.stringify(items)!==row.queue});
   }
   fields(body,"stamp","n","suffixes","ack");
@@ -104,7 +107,6 @@ export async function delivery(request,db,id,tools) {
   if (ack!==null) {
     fields(ack,"id","result");
     check(["added","duplicate","rejected"].includes(ack.result) && kid && kid===row.kid);
-    const item=items.find(i=>!i.result);
     if (!item || item.id!==ack.id) fail(409,"refresh_required");
     delete item.envelope;
     item.result=ack.result;

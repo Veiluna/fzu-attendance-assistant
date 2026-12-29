@@ -60,7 +60,9 @@ internal partial class Dashboard : Window {
   feedback.LostKeyboardFocus+=delegate{feedbackTip.IsOpen=false;};
   Ask=Confirm;month=new DateTime(Store.Now().Year,Store.Now().Month,1);
   SetupAccountPicker();
-  foreach(string name in new[]{"AccountLabel","LoginAccount","Longitude","Latitude","HourPicker","MinutePicker"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
+  foreach(string name in new[]{"AccountLabel","LoginAccount","HourPicker","MinutePicker"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
+  Find<RadioButton>("QishanCampus").Checked+=CampusChanged;
+  Find<RadioButton>("TongpanCampus").Checked+=CampusChanged;
   Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{
    if(loading)return;
    RefreshPasswordMask();
@@ -108,7 +110,6 @@ internal partial class Dashboard : Window {
     using(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page){UseShellExecute=true})){}
    }catch{RefreshStatus("无法打开浏览器，请手动访问已保存仓库的 GitHub 发布页。");}
   });
-  Hook("DefaultPosition",delegate{string[] p=Account.DefaultPosition.Split(',');Find<TextBox>("Longitude").Text=p[0];Find<TextBox>("Latitude").Text=p[1];});
   SetupLogs();
   Hook("YearPicker",delegate{ToggleCalendarPanel("YearPanel");});Hook("MonthPicker",delegate{ToggleCalendarPanel("MonthPanel");});
   Find<CheckBox>("StartupToggle").Click+=delegate{
@@ -591,6 +592,40 @@ internal partial class Dashboard : Window {
   try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);}
   catch{RestoreSelection();RefreshStatus("切换账号未保存，仍停留在原账号，请重试。");}
  }
+ const string QishanPosition=Account.DefaultPosition,TongpanPosition=Account.TongpanPosition;
+ // 旧版按经度、纬度保存。只识别相同的数值，不按距离猜测校区。
+ static string NormalizedPosition(string value){
+  string[] point=(value??"").Split(',');
+  double x,y;
+  if(point.Length!=2||!Double.TryParse(point[0],NumberStyles.Float,CultureInfo.InvariantCulture,out x)||
+     !Double.TryParse(point[1],NumberStyles.Float,CultureInfo.InvariantCulture,out y)||
+     !(Math.Abs(x)<=180&&Math.Abs(y)<=90))return null;
+  return x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);
+ }
+ void LoadCampus(Account account){
+  string position=account==null?QishanPosition:NormalizedPosition(account.FixedPosition);
+  Find<RadioButton>("QishanCampus").IsChecked=position==QishanPosition;
+  Find<RadioButton>("TongpanCampus").IsChecked=position==TongpanPosition;
+  var hint=Find<TextBlock>("CampusHint");
+  hint.Visibility=position==QishanPosition||position==TongpanPosition?Visibility.Collapsed:Visibility.Visible;
+  hint.Text=position==null?"原位置无效，请选择校区后保存。":"当前沿用原自定义位置。选择校区并保存后将替换原位置。";
+ }
+ void CampusChanged(object sender,RoutedEventArgs args){
+  if(loading)return;
+  MarkDirty();
+  var hint=Find<TextBlock>("CampusHint");
+  if(hint.Visibility==Visibility.Visible)hint.Text="保存后将用所选校区替换原位置。";
+ }
+ string EditedPosition(Account original){
+  string chosen=Find<RadioButton>("QishanCampus").IsChecked==true?QishanPosition:
+   Find<RadioButton>("TongpanCampus").IsChecked==true?TongpanPosition:null;
+  if(original==null)return chosen;
+  string current=NormalizedPosition(original.FixedPosition);
+  // 仅修改其他字段时不改写原值，也不把无效位置当作有效的旧自定义值。
+  if(current!=null&&(current==chosen||(chosen==null&&current!=QishanPosition&&current!=TongpanPosition)))
+   return original.FixedPosition;
+  return chosen;
+ }
  void LoadEditor(Account account){
   HidePassword();loading=true;newAccount=account==null;editingId=account==null?null:account.Id;
   Find<CheckBox>("SmsOnly").Visibility=newAccount?Visibility.Visible:Visibility.Collapsed;
@@ -600,8 +635,8 @@ internal partial class Dashboard : Window {
   Find<TextBox>("LoginAccount").Text=account==null?"":account.ApiAccount;Find<PasswordBox>("LoginPassword").Clear();
   BeginPlanEdit(account);
   string time=account==null?"21:05":account.Time;string[] t=(time??"21:05").Split(':');Find<TextBox>("HourPicker").Text=t.Length==2?t[0]:"21";Find<TextBox>("MinutePicker").Text=t.Length==2?t[1]:"05";
-  Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;string[] point=(account==null?Account.DefaultPosition:account.FixedPosition??Account.DefaultPosition).Split(',');
-  Find<TextBox>("Longitude").Text=point.Length==2?point[0]:"";Find<TextBox>("Latitude").Text=point.Length==2?point[1]:"";
+  Find<CheckBox>("AutoEnabled").IsChecked=account!=null&&account.Enabled;
+  LoadCampus(account);
   Find<TextBlock>("EditorTitle").Text=account==null?"新增账号":"登录信息";
   Find<TextBlock>("CurrentAccount").ToolTip=account==null?null:"计划 API 账号 ID · "+account.Id;
   string name=account==null?"尚未选择账号":AccountName(account,config.Accounts.IndexOf(account));
@@ -635,14 +670,14 @@ internal partial class Dashboard : Window {
   if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从上方选择并编辑。");return false;}
   string hour=Find<TextBox>("HourPicker").Text.Trim(),minute=Find<TextBox>("MinutePicker").Text.Trim();int h,m;
   if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请输入 21:00–23:59 内的签到时间。");return false;}
-  string lng=Find<TextBox>("Longitude").Text.Trim(),lat=Find<TextBox>("Latitude").Text.Trim();double x,y;
-  if(!Double.TryParse(lng,NumberStyles.Float,CultureInfo.InvariantCulture,out x)||!Double.TryParse(lat,NumberStyles.Float,CultureInfo.InvariantCulture,out y)||Double.IsNaN(x)||Double.IsNaN(y)||Double.IsInfinity(x)||Double.IsInfinity(y)||x < -180||x>180||y < -90||y>90){RefreshStatus("请填写有效位置：经度 −180 至 180，纬度 −90 至 90。");return false;}
+  string position=EditedPosition(original);
+  if(position==null){RefreshStatus("请选择签到校区后保存。");return false;}
   var password=Find<PasswordBox>("LoginPassword");
   if(newAccount&&password.Password.Length==0&&Find<CheckBox>("SmsOnly").IsChecked!=true){RefreshStatus("请填写登录密码，或勾选免填密码使用验证码登录。");return false;}
   try{
    Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
    updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
-   updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.FixedPosition=x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
+   updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.FixedPosition=position;updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
    if(!MergeEdits(original,updated))return false;
    var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
    bool scheduleChanged=original==null||original.Time!=updated.Time||original.Enabled!=updated.Enabled||original.ApiSecret!=updated.ApiSecret;
