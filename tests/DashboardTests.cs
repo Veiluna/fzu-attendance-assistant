@@ -313,10 +313,10 @@ static class DashboardTests {
   view.Close();
  }
  static void CampusSelection(){
-  const string qishan="119.195,26.0602",tongpan="119.262,26.106";
+  const string qishan="119.195,26.0602",tongpan="119.258305,26.108684";
   const string custom="119.19501,26.06020";
   var primary=new Account{Label="甲",ApiAccount="offline-campus-a",Enabled=true,Time="21:33"};
-  var second=new Account{Label="乙",ApiAccount="offline-campus-b",FixedPosition="119.26200, 26.1060"};
+  var second=new Account{Label="乙",ApiAccount="offline-campus-b",Campus="tongpan",FixedPosition="119.2583050, 26.1086840"};
   var legacy=new Account{Label="丙",ApiAccount="offline-campus-custom",FixedPosition=custom};
   var broken=new Account{Label="丁",ApiAccount="offline-campus-invalid",FixedPosition="NaN,26.106"};
   var config=new Config{Accounts=new List<Account>{primary,second,legacy,broken},SelectedId=primary.Id};
@@ -352,7 +352,7 @@ static class DashboardTests {
    list.SelectedIndex=1;
    Require(t.IsChecked==true&&q.IsChecked==false&&!view.HasEdits&&hint.Visibility==Visibility.Collapsed,"带尾零和空白的旧位置能识别为铜盘");
    view.Find<TextBox>("AccountLabel").Text="乙改名";
-   Require(view.SaveAccount()&&second.FixedPosition=="119.26200, 26.1060","仅编辑备注时逐字保留带空白及尾零的原坐标");
+   Require(view.SaveAccount()&&second.FixedPosition=="119.2583050, 26.1086840","仅编辑备注时逐字保留带空白及尾零的原坐标");
    q.IsChecked=true;
    Require(view.SaveAccount()&&second.FixedPosition==qishan&&primary.FixedPosition==tongpan&&changed==0,"不同账号的校区隔离");
    list.SelectedIndex=2;
@@ -383,6 +383,22 @@ static class DashboardTests {
    Require(view.SaveAccount()&&changed==1,"新增账号可选择铜盘并保存");
    var restored=Store.Read();
    Require(restored.Accounts.Count==5&&restored.Accounts.Last().FixedPosition==tongpan&&!restored.Accounts.Last().Enabled&&restored.Accounts[1].FixedPosition==qishan,"保存重载后按经纬顺序保留两个校区及账号开关");
+   Require(view.Find<Button>("EditCampusPositions")!=null,"提供校区坐标入口");
+   var dialog=view.CampusDialog();
+   var qs=(TextBox)dialog.FindName("QishanPoint");var tp=(TextBox)dialog.FindName("TongpanPoint");
+   Require(qs.Text==qishan&&tp.Text==tongpan,"默认坐标正确");
+   tp.Text="119.26,26.09";
+   ((Button)dialog.FindName("ResetTongpan")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Require(tp.Text==tongpan&&qs.Text==qishan,"还原铜盘不改变旗山");
+   dialog.Close();
+   view.Find<TextBox>("AccountLabel").Text="未保存昵称";
+   Require(view.ApplyCampusPositions("119.19,26.06","119.25,26.11")==null&&view.HasEdits&&view.Find<TextBox>("AccountLabel").Text=="未保存昵称","坐标与账号草稿分别保存");
+   Require(primary.FixedPosition=="119.25,26.11"&&second.FixedPosition=="119.19,26.06"&&changed==1,"本机账号随校区更新，保留调度");
+   Require(view.SaveAccount()&&config.Accounts.Last().FixedPosition=="119.25,26.11","保存备注不回滚坐标");
+   Click(view,"AddAccount");
+   view.Find<TextBox>("AccountLabel").Text="新旗山";view.Find<TextBox>("LoginAccount").Text="fixture-new";
+   view.Find<CheckBox>("SmsOnly").IsChecked=true;
+   Require(view.SaveAccount()&&Store.Read().Accounts.Last().FixedPosition=="119.19,26.06","新旗山使用本机修改的坐标");
   }finally{
    System.Threading.Thread.CurrentThread.CurrentCulture=culture;
    view.Ask=delegate{return MessageBoxResult.No;};view.Close();
@@ -402,7 +418,7 @@ static class DashboardTests {
   Require(scheduleChanges.Count==0,"切换显示账号和改名都不会重置签到重试计时");
   Require(view.Find<RadioButton>("TongpanCampus")!=null,"账号设置应能选择铜盘校区");
   view.Find<RadioButton>("TongpanCampus").IsChecked=true;Click(view,"SaveAccount");
-  Require(scheduleChanges.Count==0&&b.FixedPosition=="119.262,26.106","单独保存位置沿用上游冷却");
+  Require(scheduleChanges.Count==0&&b.FixedPosition=="119.258305,26.108684","单独保存位置沿用上游冷却");
   view.Find<TextBox>("MinutePicker").Text="42";Click(view,"SaveAccount");
   Require(scheduleChanges.SequenceEqual(new[]{b.Id}),"保存签到时间仅通知该账号");
   view.Find<TextBox>("AccountLabel").Text="乙再改";view.Ask=delegate{return MessageBoxResult.Yes;};view.Find<ListBox>("AccountsList").SelectedIndex=0;

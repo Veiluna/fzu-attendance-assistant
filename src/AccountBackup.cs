@@ -9,7 +9,7 @@ using System.Text;
 namespace FzuAttendance {
 // 明确列出备份字段，不序列化 Config、云端密钥、会话、日志、设备权限或历史。
 internal sealed class BackupEntry {
- public string Label,Login,Secret,Time,Position;
+ public string Label,Login,Secret,Time,Position,Campus;
  public Dictionary<string,string> Plans;
  public AccountVisual View;
  public string[] HeldDates;
@@ -59,7 +59,7 @@ internal sealed class AccountBackup {
  internal static byte[] Encode(Config config,AccountGroups layout){
   var backup=new AccountBackup();
   foreach(var a in config.Accounts)backup.Entries.Add(new BackupEntry{
-   Label=a.Label,Login=a.ApiAccount,Secret=a.ApiSecret,Position=a.FixedPosition,
+   Label=a.Label,Login=a.ApiAccount,Secret=a.ApiSecret,Position=a.FixedPosition,Campus=CampusPositions.Identify(a.Campus,a.FixedPosition),
    Time=a.Time,Plans=a.Plans,View=layout.For(a.Id),HeldDates=BackupEntry.Restrictions(config,a)
   });
   backup.Validate();
@@ -102,7 +102,9 @@ internal sealed class AccountBackup {
     if(!includeExisting)continue;
    }else{
     // 新 ID 防止把已删除账号的历史、活动或待清理记录归给恢复项。
-    account=new Account{Label=entry.Label,ApiAccount=entry.Login,ApiSecret=entry.Secret,FixedPosition=entry.Position,Enabled=false,HeldDates=entry.HeldDates};
+    string campus=CampusPositions.Identify(entry.Campus,entry.Position);
+    account=new Account{Label=entry.Label,ApiAccount=entry.Login,ApiSecret=entry.Secret,Campus=campus,
+     FixedPosition=config.Campuses.Position(campus)??entry.Position,Enabled=false,HeldDates=entry.HeldDates};
     changes.Staged.Accounts.Add(account);
     if(changes.Staged.Accounts.Count==1)changes.Staged.SelectedId=account.Id;
     changes.Added++;

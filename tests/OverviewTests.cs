@@ -36,6 +36,20 @@ internal static class OverviewTests {
   var previous=Store.Clock;
   Store.Clock=()=>new DateTime(2026,12,26,21,30,0);
   try{
+   var device=new Config{Campuses=new CampusPositions{Qishan="119.196,26.06",Tongpan="119.26,26.109"}};
+   var source=new Config{Accounts=new List<Account>{
+    new Account{ApiAccount="demo-one",Campus="tongpan",FixedPosition=Account.TongpanPosition},
+    new Account{ApiAccount="demo-two",Campus="",FixedPosition="119.26,26.109"}
+   }};
+   var campusBackup=AccountBackup.Decode(AccountBackup.Encode(source,new AccountGroups()));
+   var added=campusBackup.Restore(device,new AccountGroups(),false).Staged.Accounts;
+   Check(added[0].Campus=="tongpan"&&added[0].FixedPosition==device.Campuses.Tongpan&&!added[0].Enabled&&
+    added[1].Campus==""&&added[1].FixedPosition=="119.26,26.109","恢复新账号使用本机校区预设，保留相同位置的独立自定义账号");
+   campusBackup.Entries[0].Campus=null;campusBackup.Entries[0].Position="119.2620,26.106";
+   Check(campusBackup.Restore(new Config(),new AccountGroups(),false).Staged.Accounts[0].FixedPosition=="119.258305,26.108684","旧备份中的铜盘预设同步迁移");
+   campusBackup.Entries[0].Position="119.2583050, 26.1086840";
+   var customEntry=campusBackup.Restore(device,new AccountGroups(),false).Staged.Accounts[0];
+   Check(customEntry.Campus==""&&customEntry.FixedPosition=="119.2583050, 26.1086840","旧备份里碰巧与新默认位置相同的自定义值不能自动归属校区");
    var a=new Account{Label="测试甲",ApiAccount="fictional-alpha",ApiSecret=ApiBackend.Protect("fixture"),Enabled=true};
    var b=new Account{ApiAccount="fictional-beta",Time="22:30"};
    a.Plans["2026-12-26"]="skip";

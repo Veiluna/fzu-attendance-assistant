@@ -141,11 +141,10 @@ internal sealed class AccountDelivery {
   try{data=Store.Json.Deserialize<Dictionary<string,object>>(Utf8.GetString(bytes));}
   finally{Array.Clear(bytes,0,bytes.Length);}
   Check(data.Count==(withCampus?8:7)&&(string)data["device"]==c.Device&&(string)data["id"]==id&&data["issued"] is long);
-  string position=Account.DefaultPosition;
+  string campus="qishan";
   if(withCampus){
-   string campus=Text(data,"campus",7);
+   campus=Text(data,"campus",7);
    Check(campus=="qishan"||campus=="tongpan");
-   if(campus=="tongpan")position=Account.TongpanPosition;
   }
   long issued=(long)data["issued"];
   var label=Text(data,"label",80).Trim();var login=Text(data,"account",120).Trim();
@@ -155,7 +154,7 @@ internal sealed class AccountDelivery {
    label.IndexOf(login,StringComparison.OrdinalIgnoreCase)<0&&!label.Contains(password));
   string secret;
   try{secret=Protect(password);}catch(Exception error){throw new IOException("无法保护本机凭据。",error);}
-  return new Received{Issued=issued,Account=new Account{ApiAccount=login,ApiSecret=secret,Time=time,Label=label,Enabled=false,FixedPosition=position}};
+  return new Received{Issued=issued,Account=new Account{ApiAccount=login,ApiSecret=secret,Time=time,Label=label,Enabled=false,Campus=campus}};
  }
  bool Current(CloudBinding binding){return config.Cloud==binding&&!configuring&&!blocked()&&CanSync();}
  internal async Task Tick(bool force=false){
@@ -207,6 +206,7 @@ internal sealed class AccountDelivery {
      long now=new DateTimeOffset(UtcNow()).ToUnixTimeMilliseconds();
      if(received!=null&&(received.Issued<now-86400000||received.Issued>now+300000))received=null;
      var account=received==null?null:received.Account;
+     if(account!=null)account.FixedPosition=config.Campuses.Position(account.Campus);
      bool duplicate=account!=null&&config.Accounts.Any(a=>String.Equals(a.ApiAccount.Trim(),account.ApiAccount,StringComparison.OrdinalIgnoreCase));
      receipt=new DeliveryReceipt{Result=account==null?"rejected":duplicate?"duplicate":"added",Until=now+90000000};
      settings=settings.Copy();

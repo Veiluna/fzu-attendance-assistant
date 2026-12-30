@@ -10,14 +10,47 @@ using System.Web.Script.Serialization;
 namespace FzuAttendance {
 public class Account {
  public const string DefaultPosition="119.195,26.0602";
- internal const string TongpanPosition="119.262,26.106";
+ internal const string TongpanPosition="119.258305,26.108684";
+ // null denotes an older record. An empty string keeps a custom position independent.
+ public string Campus;
  public string Id=Guid.NewGuid().ToString("N");
  public string Label="", ApiAccount="", ApiSecret="", Time="21:05", FixedPosition=DefaultPosition;
  public bool Enabled;
  public string[] HeldDates;
  public Dictionary<string,string> Plans=new Dictionary<string,string>();
 }
+public sealed class CampusPositions {
+ internal const string OldTongpan="119.262,26.106";
+ public string Qishan=Account.DefaultPosition,Tongpan=Account.TongpanPosition;
+ internal static string Normalize(string value){
+  string[] point=(value??"").Split(',');
+  double x,y;
+  if(point.Length!=2||!Double.TryParse(point[0],NumberStyles.Float,CultureInfo.InvariantCulture,out x)||
+     !Double.TryParse(point[1],NumberStyles.Float,CultureInfo.InvariantCulture,out y)||
+     !(Math.Abs(x)<=180&&Math.Abs(y)<=90))return null;
+  return x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);
+ }
+ internal void Validate(){
+  if(String.IsNullOrEmpty(Qishan)||String.IsNullOrEmpty(Tongpan)||Qishan!=Normalize(Qishan)||Tongpan!=Normalize(Tongpan)||Qishan==Tongpan)
+   throw new InvalidDataException("请分别填写两校区有效且不同的经度、纬度。");
+ }
+ internal string Position(string campus){
+  if(campus=="qishan")return Qishan;
+  if(campus=="tongpan")return Tongpan;
+  return null;
+ }
+ internal static string Identify(string campus,string position){
+  if(campus!=null)return campus=="qishan"||campus=="tongpan"?campus:"";
+  string point=Normalize(position);
+  if(point==Account.DefaultPosition)return "qishan";
+  // Unmarked accounts predate editable presets. Only the old defaults
+  // identify a campus, even if a custom point equals today's preset.
+  if(point==OldTongpan)return "tongpan";
+  return "";
+ }
+}
 public class Config {
+ public CampusPositions Campuses=new CampusPositions();
  public bool AutomationEnabled=true;
  public CloudBinding Cloud=null;
  public List<Account> Accounts=new List<Account>();
@@ -59,6 +92,8 @@ internal static partial class Store {
  static bool ValidStatus(string status) { return status=="success" || status=="pending" || status=="failed"; }
  static void Validate(Config config) {
   if(config==null || config.Accounts==null) throw new InvalidDataException("配置的账号列表无效。");
+  if(config.Campuses==null)throw new InvalidDataException("校区设置无效。");
+  config.Campuses.Validate();
   if(String.IsNullOrWhiteSpace(config.UpdateSource)) config.UpdateSource="Veiluna/fzu-attendance-assistant";
   var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
   foreach(var account in config.Accounts) {
@@ -87,7 +122,11 @@ internal static partial class Store {
  }
  static string Text(Dictionary<string,object> data,string key,string fallback) { object value; return data.TryGetValue(key,out value) && value is string?(string)value:fallback; }
  static bool Flag(Dictionary<string,object> data,string key) { object value; return data.TryGetValue(key,out value) && value is bool && (bool)value; }
- sealed class SettingsRead { internal Config Config; internal bool Legacy; internal Dictionary<string,object> Fields; }
+ sealed class SettingsRead { internal Config Config; internal bool Legacy,CampusMigrated; internal Dictionary<string,object> Fields; }
+ static bool UpgradeTongpan(Account a){
+  if(a.Campus!=null||CampusPositions.Normalize(a.FixedPosition)!=CampusPositions.OldTongpan)return false;
+  a.Campus="tongpan";a.FixedPosition=Account.TongpanPosition;return true;
+ }
  static SettingsRead ParseSettings(string text) {
   var data=Object(text); var result=new SettingsRead { Fields=data }; object values;
   if(data.TryGetValue("Accounts",out values)) {
@@ -97,6 +136,14 @@ internal static partial class Store {
    if(array==null) throw new InvalidDataException("配置的账号列表无效。");
    foreach(var item in array) { var raw=item as Dictionary<string,object>; if(raw==null || !ValidId(Text(raw,"Id",null))) throw new InvalidDataException("账号缺少有效 ID。"); }
    result.Config=Json.Deserialize<Config>(text); Validate(result.Config);
+   // Patch only the old preset. Keep unknown settings and account fields.
+   for(int i=0;i<array.Length;i++){
+    var account=result.Config.Accounts[i];
+    if(!UpgradeTongpan(account))continue;
+    var row=(Dictionary<string,object>)array[i];
+    row["FixedPosition"]=account.FixedPosition;row["Campus"]=account.Campus;
+    result.CampusMigrated=true;
+   }
    result.Config.WindowSizeMigrated=Flag(data,"WindowSizeMigrated"); return result;
   }
   bool recognized=false;
@@ -111,6 +158,7 @@ internal static partial class Store {
   string username=Text(data,"ApiAccount","");
   if(!String.IsNullOrWhiteSpace(username)) {
    var account=new Account { ApiAccount=username, ApiSecret=Text(data,"ApiSecret",""), Time=Text(data,"Time","21:05"), FixedPosition=Text(data,"FixedPosition",Account.DefaultPosition) };
+   UpgradeTongpan(account);
    bool attributable=Text(data,"Backend","")=="api" && !String.IsNullOrEmpty(account.ApiSecret);
    account.Enabled=attributable && Flag(data,"Enabled"); config.Accounts.Add(account); config.SelectedId=account.Id;
   }
@@ -238,6 +286,7 @@ internal static partial class Store {
    string path=FilePath("settings.json"); bool found; var stored=ReadRecoverable(path,ParseSettings,out found);
    if(!found) { var empty=new Config(); RetryCleanup(empty,false); return empty; }
    if(stored.Legacy || !stored.Config.WindowSizeMigrated) MigrateWindowSize(path,stored);
+   else if(stored.CampusMigrated)AtomicWrite(path,Json.Serialize(stored.Fields),true);
    RetryCleanup(stored.Config,false); return stored.Config;
   } finally { Gate.ReleaseMutex(); }
  }
@@ -299,17 +348,52 @@ internal static partial class Store {
   return true;
  }
  static bool SameSchedule(Config live,Config disk){
+  if(live.Campuses.Qishan!=disk.Campuses.Qishan||live.Campuses.Tongpan!=disk.Campuses.Tongpan)return false;
   if(disk.AutomationEnabled!=live.AutomationEnabled||disk.Accounts.Count!=live.Accounts.Count||!SameSnapshot(Json.Serialize(live.Cloud),disk.Cloud))return false;
   for(int i=0;i<live.Accounts.Count;i++){
    var a=live.Accounts[i];var b=disk.Accounts[i];
    if(a.Id!=b.Id||a.ApiAccount!=b.ApiAccount||(live.Cloud!=null&&live.Cloud.ShareLabels==true&&a.Label!=b.Label)||a.Enabled!=b.Enabled||a.Time!=b.Time||
-      a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||Json.Serialize(a.HeldDates)!=Json.Serialize(b.HeldDates)||a.Plans.Count!=b.Plans.Count)return false;
+      a.Campus!=b.Campus||a.FixedPosition!=b.FixedPosition||a.ApiSecret!=b.ApiSecret||Json.Serialize(a.HeldDates)!=Json.Serialize(b.HeldDates)||a.Plans.Count!=b.Plans.Count)return false;
    foreach(var entry in b.Plans){
     string current;
     if(!a.Plans.TryGetValue(entry.Key,out current)||current!=entry.Value)return false;
    }
   }
   return true;
+ }
+ // Save the mapping and all affected accounts in a single settings update.
+ internal static void SaveCampusPositions(Config live,string qishan,string tongpan){
+  var next=new CampusPositions{Qishan=CampusPositions.Normalize(qishan),Tongpan=CampusPositions.Normalize(tongpan)};
+  next.Validate();
+  Enter();try{
+   string path=FilePath("settings.json");
+   Dictionary<string,object> fields;
+   if(!File.Exists(path)&&live.Accounts.Count==0&&live.Cloud==null&&!File.Exists(path+".bak")&&!File.Exists(path+".tmp"))
+    fields=Object(Json.Serialize(live));
+   else{
+    var saved=ParseSettings(File.ReadAllText(path,Encoding.UTF8));
+    if(saved.Legacy||!SameSchedule(live,saved.Config))throw new InvalidOperationException();
+    fields=saved.Fields;
+   }
+   var rows=(object[])fields["Accounts"];
+   for(int i=0;i<rows.Length;i++){
+    var account=live.Accounts[i];
+    string id=CampusPositions.Identify(account.Campus,account.FixedPosition);
+    if(id=="")continue;
+    var row=(Dictionary<string,object>)rows[i];
+    row["Campus"]=id;
+    if(live.Campuses.Position(id)!=next.Position(id))row["FixedPosition"]=next.Position(id);
+   }
+   fields["Campuses"]=next;
+   string text=Json.Serialize(fields);
+   var written=ParseSettings(text).Config;
+   AtomicWrite(path,text,true);
+   live.Campuses=next;
+   for(int i=0;i<rows.Length;i++){
+    live.Accounts[i].Campus=written.Accounts[i].Campus;
+    live.Accounts[i].FixedPosition=written.Accounts[i].FixedPosition;
+   }
+  }finally{Gate.ReleaseMutex();}
  }
  // Commit only scheduling fields and the corresponding sync checkpoint together.
  internal static void SaveCloud(Config config,CloudBinding binding,Config plan,Account added=null){

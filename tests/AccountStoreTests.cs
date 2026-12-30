@@ -175,6 +175,32 @@ internal static class AccountStoreTests {
    CalendarTests(root);
    CalendarReviewTests(root);
    WindowSizeTests(root);
+   Reset(root,"campus-upgrade");
+   string oldCampus="{\"WindowSizeMigrated\":true,\"FutureField\":42,\"Accounts\":["+
+    "{\"Id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"FixedPosition\":\"119.26200, 26.1060\",\"Enabled\":true,\"Time\":\"22:35\",\"Extra\":true},"+
+    "{\"Id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"FixedPosition\":\"119.26201,26.10600\"},"+
+    "{\"Id\":\"cccccccccccccccccccccccccccccccc\",\"FixedPosition\":\"119.2583050, 26.1086840\"}]}";
+   Write(oldCampus);
+   var upgraded=Store.Read();
+   Require(upgraded.Accounts[0].FixedPosition=="119.258305,26.108684"&&upgraded.Accounts[0].Enabled&&upgraded.Accounts[0].Time=="22:35","升级只替换铜盘旧预设，不改变开关和时间");
+   Require(upgraded.Accounts[1].FixedPosition=="119.26201,26.10600","靠近旧铜盘的自定义位置保持原值");
+   var migrated=File.ReadAllText(Settings);
+   Require(migrated.Contains("119.258305,26.108684")&&migrated.Contains("\"FutureField\":42")&&migrated.Contains("\"Extra\":true")&&File.ReadAllText(Settings+".bak")==oldCampus,"迁移保留未知字段和旧配置备份");
+   Store.Read();Require(File.ReadAllText(Settings)==migrated&&File.ReadAllText(Settings+".bak")==oldCampus,"重复启动不再次迁移");
+   var staleCampus=Store.Read();
+   foreach(var invalidPoint in new[]{"", "119", "119,26,0", "NaN,26", "119,Infinity","181,26","119,-91","119.195,26.0602"})
+    Throws(delegate{Store.SaveCampusPositions(upgraded,Account.DefaultPosition,invalidPoint);},"拒绝无效或重复坐标 "+invalidPoint);
+   Require(File.ReadAllText(Settings)==migrated,"无效输入不写入");
+   Store.SaveCampusPositions(upgraded,"119.21,26.05","119.26201,26.106");
+   Require(upgraded.Accounts[2].FixedPosition=="119.2583050, 26.1086840"&&Store.Read().Accounts[2].Campus==null,"旧自定义坐标恰好等于新默认值也不能关联铜盘");
+   Require(upgraded.Accounts[0].FixedPosition=="119.26201,26.106"&&upgraded.Accounts[1].FixedPosition=="119.26201,26.10600","编辑时同值但未关联的自定义坐标不受影响");
+   bool staleRejected=false;
+   try{Store.SaveCampusPositions(staleCampus,Account.DefaultPosition,"120,26");}catch(InvalidOperationException){staleRejected=true;}
+   Require(staleRejected&&staleCampus.Accounts[0].FixedPosition=="119.258305,26.108684","拒绝使用旧配置覆盖新坐标");
+   upgraded=Store.Read();
+   Store.SaveCampusPositions(upgraded,Account.DefaultPosition,"119.262,26.106");
+   upgraded=Store.Read();
+   Require(upgraded.Accounts[0].FixedPosition=="119.262,26.106"&&upgraded.Accounts[1].FixedPosition=="119.26201,26.10600"&&File.ReadAllText(Settings).Contains("\"Extra\":true"),"主动设置旧坐标不会被当作升级，未关联账号仍独立");
    Reset(root,"new"); var config=Store.Read(); Require(config.Accounts.Count==0,"首次启动为空账号列表");
    var account=new Account { Label="备注", ApiAccount="private-account", ApiSecret="dpapi-cipher", Enabled=true };
    Require(account.Id.Length==32 && account.Id!=new Account().Id,"账号使用独立随机 ID");

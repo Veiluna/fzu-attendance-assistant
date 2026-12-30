@@ -59,7 +59,7 @@ internal static class DeliveryTests {
   await delivery.Tick(true);
   Require(c.Accounts.Count==1&&changed==1&&sent.Contains("added"),"先落盘再确认");
   var a=c.Accounts.Single();
-  Require(a.FixedPosition=="119.262,26.106"&&!sent.Contains("tongpan")&&!sent.Contains("119.262"),"铜盘仅在密文中传送并写入本机");
+  Require(a.FixedPosition=="119.258305,26.108684"&&!sent.Contains("tongpan")&&!sent.Contains("119.258305"),"铜盘仅在密文中传送并写入本机");
   Require(a.ApiAccount=="fixture-9012"&&a.Time=="22:18"&&!a.Enabled&&a.Label=="云端示例"&&ApiBackend.Password(a)=="虚构口令🍂","电脑端正确解密，默认停用");
   Require(!File.ReadAllText(Store.FilePath("settings.json")).Contains("虚构口令")&&!sent.Contains("fixture-")&&!sent.Contains("云端示例"),"密码不明文落盘，登录名昵称不回传");
   c=Store.Read();
@@ -69,7 +69,7 @@ internal static class DeliveryTests {
   Require(c.Accounts.Count==1&&changed==1&&sent.Contains("added")&&sent.Contains("9012"),"丢回执后重启幂等并同步尾号");
   var duplicate=Seal(c.Cloud,"pc");item=new{id=duplicate["id"],envelope=duplicate["envelope"],expiresAt=expiresAt};
   await delivery.Tick(true);
-  Require(sent.Contains("duplicate")&&c.Accounts.Single().Id==a.Id&&Store.Read().Accounts.Single().FixedPosition=="119.262,26.106","相同登录不覆盖铜盘");
+  Require(sent.Contains("duplicate")&&c.Accounts.Single().Id==a.Id&&Store.Read().Accounts.Single().FixedPosition=="119.258305,26.108684","相同登录不覆盖铜盘");
   var wrong=Seal(c.Cloud,"other");item=new{id=wrong["id"],envelope=wrong["envelope"],expiresAt=expiresAt};
   await delivery.Tick(true);
   Require(sent.Contains("rejected"),"拒绝跨设备投递");
@@ -94,6 +94,12 @@ internal static class DeliveryTests {
   await delivery.Tick(true);
   Require(sent=="","提交前休眠到过期，丢弃旧响应");
   delivery.UtcNow=()=>DateTime.UtcNow;delivery.Protect=ApiBackend.Protect;
+  Store.SaveCampusPositions(c,"119.201,26.05","119.259,26.109");
+  Require(c.Accounts.Single().FixedPosition=="119.259,26.109","已接收的铜盘账号随本机预设变更");
+  var another=Seal(c.Cloud,"pc","tongpan","fixture-more");
+  item=new{id=another["id"],envelope=another["envelope"],expiresAt=expiresAt,format=2};
+  await delivery.Tick(true);
+  Require(Store.Read().Accounts.Last().FixedPosition=="119.259,26.109"&&!sent.Contains("119.259"),"后续铜盘投递按接收时的本机设置保存，不回传坐标");
   foreach(var campus in new[]{"unknown","",null,"qishan"}){
    var extra=Seal(c.Cloud,"pc",campus,"test-"+(campus??"legacy"));
    item=new{id=extra["id"],envelope=extra["envelope"],expiresAt=expiresAt,format=2};
@@ -101,14 +107,14 @@ internal static class DeliveryTests {
    sent="";
    await delivery.Tick(true);
    Require(sent.Contains((string)extra["id"]),"校区回执必须属于本次投递");
-   if(campus=="qishan")Require(sent.Contains("added")&&c.Accounts.Count==count+1&&c.Accounts.Last().FixedPosition==Account.DefaultPosition&&!c.Accounts.Last().Enabled,"新版旗山");
+   if(campus=="qishan")Require(sent.Contains("added")&&c.Accounts.Count==count+1&&c.Accounts.Last().FixedPosition=="119.201,26.05"&&!c.Accounts.Last().Enabled,"新版旗山");
    else Require(sent.Contains("rejected")&&c.Accounts.Count==count,"缺失或未知校区不得按旗山添加");
   }
   var legacy=Seal(c.Cloud,"pc",null,"legacy-user");
   item=new{id=legacy["id"],envelope=legacy["envelope"],expiresAt=expiresAt};
   sent="";
   await delivery.Tick(true);
-  Require(sent.Contains((string)legacy["id"])&&sent.Contains("added")&&Store.Read().Accounts.Last().FixedPosition==Account.DefaultPosition&&c.Accounts.Last().ApiAccount=="legacy-user","旧版投递仍使用原默认位置");
+  Require(sent.Contains((string)legacy["id"])&&sent.Contains("added")&&Store.Read().Accounts.Last().FixedPosition=="119.201,26.05"&&c.Accounts.Last().ApiAccount=="legacy-user","旧版投递仍使用旗山校区");
   delivery.CanSync=()=>false;
   Require(await delivery.Configure(false,false),"允许关闭");
   before=requests;await delivery.Tick(true);

@@ -458,6 +458,7 @@ internal partial class Dashboard : Window {
     (config.Accounts.Any(item=>item.Id==a.Id)?"替换计划":"新增账号")+"  "+MaskedLogin(a)+"  ·  "+a.Time+"  ·  "+a.Plans.Count+" 条日期安排"));
   if(affected.Count>6)preview+="\n另有 "+(affected.Count-6)+" 个账号";
   string prompt="确认恢复以下内容？\n\n新增 "+change.Added+" 个账号，全部暂停自动签到。\n"+
+   (change.Added>0?"新增账号使用本机当前校区坐标，独立自定义位置保留备份值。\n":"")+
    (include?"替换 "+(change.Matched-change.Restricted)+" 个已有账号的默认时间、指定日期和显示偏好，保留自动开关。":"已有账号不变。")+
    (change.Restricted>0?"\n跳过 "+change.Restricted+" 个限日期或范围未知的已有账号。":"")+
    "\n\n"+preview+"\n"+

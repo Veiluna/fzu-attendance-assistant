@@ -63,6 +63,7 @@ internal partial class Dashboard : Window {
   foreach(string name in new[]{"AccountLabel","LoginAccount","HourPicker","MinutePicker"})Find<TextBox>(name).TextChanged+=delegate{MarkDirty();};
   Find<RadioButton>("QishanCampus").Checked+=CampusChanged;
   Find<RadioButton>("TongpanCampus").Checked+=CampusChanged;
+  Hook("EditCampusPositions",delegate{if(!Busy())CampusDialog().ShowDialog();});
   Find<PasswordBox>("LoginPassword").PasswordChanged+=delegate{
    if(loading)return;
    RefreshPasswordMask();
@@ -599,23 +600,63 @@ internal partial class Dashboard : Window {
   try{var staged=Snapshot();staged.SelectedId=id;Persist(staged);config.SelectedId=id;RebuildList(id);}
   catch{RestoreSelection();RefreshStatus("切换账号未保存，仍停留在原账号，请重试。");}
  }
- const string QishanPosition=Account.DefaultPosition,TongpanPosition=Account.TongpanPosition;
- // 旧版按经度、纬度保存。只识别相同的数值，不按距离猜测校区。
- static string NormalizedPosition(string value){
-  string[] point=(value??"").Split(',');
-  double x,y;
-  if(point.Length!=2||!Double.TryParse(point[0],NumberStyles.Float,CultureInfo.InvariantCulture,out x)||
-     !Double.TryParse(point[1],NumberStyles.Float,CultureInfo.InvariantCulture,out y)||
-     !(Math.Abs(x)<=180&&Math.Abs(y)<=90))return null;
-  return x.ToString("R",CultureInfo.InvariantCulture)+","+y.ToString("R",CultureInfo.InvariantCulture);
+ internal string ApplyCampusPositions(string qishan,string tongpan){
+  if(Busy())return "请等待当前操作完成后再保存。";
+  var q=CampusPositions.Normalize(qishan);var t=CampusPositions.Normalize(tongpan);
+  if(q==null||t==null)return (q==null?"旗山":"铜盘")+"坐标无效。请按经度（−180 至 180）、纬度（−90 至 90）填写，用英文逗号分隔。";
+  if(q==t)return "两个校区的坐标不能相同。";
+  if(q==config.Campuses.Qishan&&t==config.Campuses.Tongpan)return null;
+  try{Store.SaveCampusPositions(config,q,t);}
+  catch(InvalidOperationException){return "账号或计划已变更。请重新打开助手再修改。";}
+  catch{return "坐标未保存，请检查配置文件和磁盘空间。";}
+  RefreshStatus("本机校区坐标已更新。");return null;
+ }
+ internal Window CampusDialog(){
+  var dialog=new Window{Title="修改校区坐标",Width=488,SizeToContent=SizeToContent.Height,
+   ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+   Background=Brushes.White,FontFamily=Root.FontFamily,FontSize=14,Foreground=Ink("#21354D")};
+  if(IsVisible)dialog.Owner=this;
+  NameScope.SetNameScope(dialog,new NameScope());
+  var panel=new StackPanel{Margin=new Thickness(24)};dialog.Content=panel;
+  panel.Children.Add(new TextBlock{Text="本机校区坐标",FontSize=20,FontWeight=FontWeights.SemiBold});
+  panel.Children.Add(new TextBlock{Text="经度在前，纬度在后，用英文逗号分隔。保存后应用于本机相应校区的所有账号，包括以后从后台新增的账号。",
+   Margin=new Thickness(0,8,0,0),TextWrapping=TextWrapping.Wrap,Foreground=Ink("#52657D"),LineHeight=21});
+  Func<string,string,string,string,string,TextBox> field=(id,name,title,value,initial)=>{
+   int count=config.Accounts.Count(a=>CampusPositions.Identify(a.Campus,a.FixedPosition)==id);
+   panel.Children.Add(new TextBlock{Text=title+"  ·  "+count+" 个账号",Margin=new Thickness(0,17,0,6),FontWeight=FontWeights.SemiBold});
+   var row=new DockPanel();panel.Children.Add(row);
+   var box=new TextBox{Text=value,FontSize=15,MaxLength=80,Padding=new Thickness(9,7,9,7),VerticalContentAlignment=VerticalAlignment.Center};
+   System.Windows.Automation.AutomationProperties.SetName(box,title+"经度和纬度");
+   var reset=new Button{Content="恢复默认",ToolTip=initial,Padding=new Thickness(12,6,12,6),Margin=new Thickness(10,0,0,0),Style=Root.TryFindResource(typeof(Button)) as Style};
+   reset.Click+=delegate{box.Text=initial;};
+   DockPanel.SetDock(reset,Dock.Right);row.Children.Add(reset);row.Children.Add(box);
+   dialog.RegisterName(name+"Point",box);dialog.RegisterName("Reset"+name,reset);
+   return box;
+  };
+  var q=field("qishan","Qishan","旗山校区",config.Campuses.Qishan,Account.DefaultPosition);
+  var t=field("tongpan","Tongpan","铜盘校区",config.Campuses.Tongpan,Account.TongpanPosition);
+  var error=new TextBlock{Foreground=Ink("#AA3822"),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)};
+  panel.Children.Add(error);
+  var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0)};
+  var cancel=new Button{Content="取消",IsCancel=true,MinWidth=82,Style=Root.TryFindResource(typeof(Button)) as Style};
+  var save=new Button{Content="保存坐标",MinWidth=108,Margin=new Thickness(10,0,0,0),Style=Root.FindResource("Primary") as Style};
+  var before=Store.Json.Serialize(config.Accounts);
+  save.Click+=delegate{
+   if(!Store.SameSnapshot(before,config.Accounts)){error.Text="账号已变更，请重新打开坐标设置核对。";return;}
+   string message=ApplyCampusPositions(q.Text,t.Text);
+   if(message==null)dialog.DialogResult=true;else error.Text=message;
+  };
+  dialog.RegisterName("SavePositions",save);
+  actions.Children.Add(cancel);actions.Children.Add(save);panel.Children.Add(actions);
+  return dialog;
  }
  void LoadCampus(Account account){
-  string position=account==null?QishanPosition:NormalizedPosition(account.FixedPosition);
-  Find<RadioButton>("QishanCampus").IsChecked=position==QishanPosition;
-  Find<RadioButton>("TongpanCampus").IsChecked=position==TongpanPosition;
+  string campus=account==null?"qishan":CampusPositions.Identify(account.Campus,account.FixedPosition);
+  Find<RadioButton>("QishanCampus").IsChecked=campus=="qishan";
+  Find<RadioButton>("TongpanCampus").IsChecked=campus=="tongpan";
   var hint=Find<TextBlock>("CampusHint");
-  hint.Visibility=position==QishanPosition||position==TongpanPosition?Visibility.Collapsed:Visibility.Visible;
-  hint.Text=position==null?"原位置无效，请选择校区后保存。":"当前沿用原自定义位置。选择校区并保存后将替换原位置。";
+  hint.Visibility=campus==""?Visibility.Visible:Visibility.Collapsed;
+  hint.Text=account!=null&&CampusPositions.Normalize(account.FixedPosition)==null?"原位置无效，请选择校区后保存。":"当前沿用原自定义位置。选择校区并保存后将替换原位置。";
  }
  void CampusChanged(object sender,RoutedEventArgs args){
   if(loading)return;
@@ -623,13 +664,14 @@ internal partial class Dashboard : Window {
   var hint=Find<TextBlock>("CampusHint");
   if(hint.Visibility==Visibility.Visible)hint.Text="保存后将用所选校区替换原位置。";
  }
- string EditedPosition(Account original){
-  string chosen=Find<RadioButton>("QishanCampus").IsChecked==true?QishanPosition:
-   Find<RadioButton>("TongpanCampus").IsChecked==true?TongpanPosition:null;
+ string EditedPosition(Account original,out string campus){
+  campus=Find<RadioButton>("QishanCampus").IsChecked==true?"qishan":
+   Find<RadioButton>("TongpanCampus").IsChecked==true?"tongpan":"";
+  string chosen=config.Campuses.Position(campus);
   if(original==null)return chosen;
-  string current=NormalizedPosition(original.FixedPosition);
+  string current=CampusPositions.Normalize(original.FixedPosition);
   // 仅修改其他字段时不改写原值，也不把无效位置当作有效的旧自定义值。
-  if(current!=null&&(current==chosen||(chosen==null&&current!=QishanPosition&&current!=TongpanPosition)))
+  if(current!=null&&(current==chosen||(chosen==null&&CampusPositions.Identify(original.Campus,current)=="")))
    return original.FixedPosition;
   return chosen;
  }
@@ -677,18 +719,19 @@ internal partial class Dashboard : Window {
   if(config.Accounts.Any(a=>a.Id!=editingId&&String.Equals(a.ApiAccount,login,StringComparison.OrdinalIgnoreCase))){RefreshStatus("该登录账号已存在，请从上方选择并编辑。");return false;}
   string hour=Find<TextBox>("HourPicker").Text.Trim(),minute=Find<TextBox>("MinutePicker").Text.Trim();int h,m;
   if(!Int32.TryParse(hour,out h)||!Int32.TryParse(minute,out m)||h<21||h>23||m<0||m>59){RefreshStatus("请输入 21:00–23:59 内的签到时间。");return false;}
-  string position=EditedPosition(original);
+  string campus;
+  string position=EditedPosition(original,out campus);
   if(position==null){RefreshStatus("请选择签到校区后保存。");return false;}
   var password=Find<PasswordBox>("LoginPassword");
   if(newAccount&&password.Password.Length==0&&Find<CheckBox>("SmsOnly").IsChecked!=true){RefreshStatus("请填写登录密码，或勾选免填密码使用验证码登录。");return false;}
   try{
    Account updated=original==null?new Account{Id=Guid.NewGuid().ToString("N")}:Store.Json.Deserialize<Account>(Store.Json.Serialize(original));
    updated.Label=label;updated.ApiAccount=login;if(password.Password.Length>0)updated.ApiSecret=ApiBackend.Protect(password.Password);
-   updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.FixedPosition=position;updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
+   updated.Time=h.ToString("00",CultureInfo.InvariantCulture)+":"+m.ToString("00",CultureInfo.InvariantCulture);updated.Campus=campus;updated.FixedPosition=position;updated.Enabled=Find<CheckBox>("AutoEnabled").IsChecked==true;
    if(!MergeEdits(original,updated))return false;
    var staged=Snapshot();int index=staged.Accounts.FindIndex(a=>a.Id==updated.Id);if(index<0)staged.Accounts.Add(updated);else staged.Accounts[index]=updated;staged.SelectedId=updated.Id;Persist(staged);
    bool scheduleChanged=original==null||original.Time!=updated.Time||original.Enabled!=updated.Enabled||original.ApiSecret!=updated.ApiSecret;
-   if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;original.HeldDates=updated.HeldDates;}
+   if(original==null)config.Accounts.Add(updated);else{original.Label=updated.Label;original.ApiAccount=updated.ApiAccount;original.ApiSecret=updated.ApiSecret;original.Time=updated.Time;original.Campus=updated.Campus;original.FixedPosition=updated.FixedPosition;original.Enabled=updated.Enabled;original.HeldDates=updated.HeldDates;}
    config.SelectedId=updated.Id;password.Clear();RebuildList(updated.Id);RefreshStatus(String.IsNullOrEmpty(updated.ApiSecret)?"账号设置已保存。点击「验证码登录」可获取短信。":"账号设置已保存，密码已加密保存在本机。");
    if(scheduleChanged&&AccountSaved!=null) {
     try{AccountSaved(updated);}catch{RefreshStatus("账号设置已保存，刷新签到计划失败。");}
